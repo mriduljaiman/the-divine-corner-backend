@@ -48,6 +48,13 @@ public class AdminPosController {
         return ResponseEntity.ok(billingService.getBill(id));
     }
 
+    /** Edit a saved bill (items, prices, points, payment, notes, customer). */
+    @PutMapping("/bills/{id}")
+    public ResponseEntity<BillResponse> updateBill(@AuthenticationPrincipal UUID adminId, @PathVariable UUID id,
+                                                   @Valid @RequestBody CreateBillRequest request) {
+        return ResponseEntity.ok(billingService.updateBill(adminId, id, request));
+    }
+
     @PostMapping("/bills/{id}/payments")
     public ResponseEntity<BillResponse> recordPayment(@AuthenticationPrincipal UUID adminId, @PathVariable UUID id,
                                                       @Valid @RequestBody RecordPaymentRequest request) {

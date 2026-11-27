@@ -43,6 +43,7 @@ public class OrderService {
     private final StockMovementRepository stockMovementRepository;
     private final ShippingService shippingService;
     private final EntityManager entityManager;
+    private final LoyaltyService loyaltyService;
 
     private static final DateTimeFormatter ORDER_NO_DATE = DateTimeFormatter.ofPattern("yyMMddHHmmss");
     private static final SecureRandom RANDOM = new SecureRandom();
@@ -260,6 +261,7 @@ public class OrderService {
         if (status == OrderStatus.DELIVERED && order.getStatus() != OrderStatus.DELIVERED) {
             order.setDeliveredAt(LocalDateTime.now());
             order.setPaymentStatus("COMPLETED");
+            loyaltyService.recordDeliveredOrder(order);   // only if "website orders" is ticked in loyalty settings
         }
 
         order.setStatus(status);

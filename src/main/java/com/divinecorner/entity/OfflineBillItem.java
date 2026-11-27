@@ -46,6 +46,9 @@ public class OfflineBillItem {
 
     private BigDecimal discount;
 
+    /** Part of this line paid with loyalty points (lets a bill edit rebuild the price before points). */
+    private BigDecimal pointsDiscount;
+
     @Column(nullable = false)
     private BigDecimal subtotal;  // quantity * unitPrice - discount
 }

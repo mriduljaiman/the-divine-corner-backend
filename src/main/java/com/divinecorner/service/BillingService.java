@@ -48,6 +48,7 @@ public class BillingService {
     private final UserRepository userRepository;
     private final DueReminderRepository dueReminderRepository;
     private final EntityManager entityManager;
+    private final LoyaltyService loyaltyService;
 
     /** Accepts "98765 43210", "+91-9876543210", "09876543210" ... and returns the 10 digit number. */
     public static String normalizePhone(String raw) {
@@ -70,49 +71,14 @@ public class BillingService {
         User admin = userRepository.findById(adminId)
                 .orElseThrow(() -> new NotFoundException("User not found"));
 
-        // Lock each product once, in a stable order, then validate stock for the whole bill
-        Map<UUID, Integer> qtyByProduct = new HashMap<>();
-        for (BillItemRequest item : request.items()) {
-            qtyByProduct.merge(item.productId(), item.quantity(), Integer::sum);
-        }
-        Map<UUID, Product> products = new HashMap<>();
-        for (UUID id : new TreeSet<>(qtyByProduct.keySet())) {
-            Product product = entityManager.find(Product.class, id, LockModeType.PESSIMISTIC_WRITE);
-            if (product == null) {
-                throw new NotFoundException("Product not found");
-            }
-            entityManager.refresh(product, LockModeType.PESSIMISTIC_WRITE);
-            if (!Boolean.TRUE.equals(product.getActive())) {
-                throw new BadRequestException(product.getName() + " is no longer active");
-            }
-            int wanted = qtyByProduct.get(id);
-            if (product.getStockQuantity() < wanted) {
-                throw new BadRequestException("Only " + product.getStockQuantity() + " in stock for " + product.getName());
-            }
-            products.put(id, product);
-        }
+        // Lock each product once, in a stable order, then validate stock for the whole bill.
+        // Items without a productId were typed by hand: no stock check, no stock movement.
+        Map<UUID, Integer> wanted = qtyByProduct(request.items());
+        Map<UUID, Product> products = lockProducts(wanted.keySet());
+        wanted.forEach((id, qty) -> checkCanSell(products.get(id), qty));
 
-        BigDecimal total = BigDecimal.ZERO;
-        BigDecimal mrpTotal = BigDecimal.ZERO;
-        for (BillItemRequest item : request.items()) {
-            Product product = products.get(item.productId());
-            BigDecimal qty = BigDecimal.valueOf(item.quantity());
-            total = total.add(money(item.unitPrice()).multiply(qty));
-            mrpTotal = mrpTotal.add(listedPrice(product).multiply(qty));
-        }
-        total = money(total);
-
-        BigDecimal billDiscount = money(request.billDiscount());
-        if (billDiscount.compareTo(total) >= 0) {
-            throw new BadRequestException("Bargain discount must be less than the bill total (₹" + total + ")");
-        }
-        // final line amounts after spreading the bill-level bargain over the items
-        List<BigDecimal> lineTotals = new ArrayList<>();
-        for (BillItemRequest item : request.items()) {
-            lineTotals.add(money(money(item.unitPrice()).multiply(BigDecimal.valueOf(item.quantity()))));
-        }
-        List<BigDecimal> shares = spread(lineTotals, billDiscount);
-        total = total.subtract(billDiscount);
+        Priced p = price(request.items(), products, request.billDiscount(), phone, request.redeemPoints());
+        BigDecimal total = p.total();
 
         BigDecimal paid = request.amountPaid() == null ? total : money(request.amountPaid());
         if (paid.compareTo(total) > 0) {
@@ -120,77 +86,265 @@ public class BillingService {
         }
         BigDecimal due = total.subtract(paid);
 
-        String method = request.paymentMethod() == null || request.paymentMethod().isBlank()
-                ? "CASH" : request.paymentMethod().trim().toUpperCase();
-        if (!PAYMENT_METHODS.contains(method)) {
-            throw new BadRequestException("Invalid payment method");
-        }
-        if (paid.signum() == 0) method = "DUE";
-
-        BigDecimal discount = mrpTotal.subtract(total).max(BigDecimal.ZERO);
-        LocalDate dueDate = due.signum() > 0 ? validDueDate(request.dueDate()) : null;
-
         OfflineBill bill = OfflineBill.builder()
                 .billNumber(generateBillNumber())
                 .billDate(LocalDateTime.now())
                 .createdBy(admin)
                 .customerName(blankToNull(request.customerName()))
                 .customerPhone(phone)
-                .subtotal(money(total.add(discount)))
-                .discount(money(discount))
+                .subtotal(money(total.add(p.discount())))
+                .discount(p.discount())
                 .tax(BigDecimal.ZERO)
                 .total(total)
                 .amountPaid(paid)
                 .paidAtBilling(paid)
                 .amountDue(due)
-                .paymentMethod(method)
+                .paymentMethod(billMethod(request.paymentMethod(), total, paid))
                 .notes(blankToNull(request.notes()))
                 .voided(false)
                 .source("POS")
-                .dueDate(dueDate)
+                .dueDate(due.signum() > 0 ? validDueDate(request.dueDate()) : null)
                 .build();
         bill = billRepository.save(bill);
 
-        for (int idx = 0; idx < request.items().size(); idx++) {
-            BillItemRequest item = request.items().get(idx);
-            Product product = products.get(item.productId());
-            BigDecimal lineTotal = lineTotals.get(idx).subtract(shares.get(idx));
-            BigDecimal unitPrice = lineTotal.divide(BigDecimal.valueOf(item.quantity()), 2, RoundingMode.HALF_UP);
-            BigDecimal mrp = listedPrice(product);
+        for (OfflineBillItem item : p.items()) {
+            item.setBill(bill);
+            bill.getItems().add(item);
+            if (item.getProduct() != null) {
+                moveStock(item.getProduct(), item.getQuantity(), item, bill, admin, "Counter bill ");
+            }
+        }
+        loyaltyService.recordBill(bill, p.redemption(), adminId);
+        bill = billRepository.save(bill);
+        log.info("Bill {} created: total={}, paid={}, due={}, points -{} +{}", bill.getBillNumber(), total, paid, due,
+                bill.getLoyaltyPointsRedeemed(), bill.getLoyaltyPointsEarned());
+        return toResponse(bill, List.of());
+    }
 
-            bill.getItems().add(OfflineBillItem.builder()
-                    .bill(bill)
+    /**
+     * Change anything on a saved bill: items (add / remove / qty / price, typed or scanned), bargain,
+     * loyalty points used, amount received at billing, payment method, notes, customer name and mobile.
+     *
+     * Stock moves only by the difference against the old items. Loyalty is redone from scratch: what the
+     * old bill earned/used is undone on the old number, then the new bill earns/uses on the new number.
+     * Payments received later (dues) stay attached to the bill, so the new total can't drop below them.
+     */
+    @Transactional
+    @CacheEvict(value = {"products", "featuredProducts"}, allEntries = true)
+    public BillResponse updateBill(UUID adminId, UUID billId, CreateBillRequest request) {
+        OfflineBill bill = findBill(billId);
+        entityManager.refresh(bill, LockModeType.PESSIMISTIC_WRITE);
+        if (Boolean.TRUE.equals(bill.getVoided())) {
+            throw new BadRequestException("A void bill cannot be edited");
+        }
+        String phone = normalizePhone(request.customerPhone());
+        String oldPhone = bill.getCustomerPhone();
+        User admin = adminId != null ? userRepository.findById(adminId).orElse(null) : null;
+        boolean movesStock = !"MANUAL".equals(bill.getSource());
+
+        Map<UUID, Integer> oldQty = new HashMap<>();
+        for (OfflineBillItem it : bill.getItems()) {
+            if (it.getProduct() != null) oldQty.merge(it.getProduct().getId(), it.getQuantity(), Integer::sum);
+        }
+        Map<UUID, Integer> newQty = qtyByProduct(request.items());
+        Set<UUID> touched = new HashSet<>(oldQty.keySet());
+        touched.addAll(newQty.keySet());
+        Map<UUID, Product> products = lockProducts(touched);
+        if (movesStock) {
+            newQty.forEach((id, qty) -> {
+                int extra = qty - oldQty.getOrDefault(id, 0);
+                if (extra > 0) checkCanSell(products.get(id), extra);
+            });
+        }
+
+        // undo the old bill's points before the new bill is priced (frees the points it used)
+        loyaltyService.reverseBill(bill, adminId, "Bill edited", false);
+        Priced p = price(request.items(), products, request.billDiscount(), phone, request.redeemPoints());
+        BigDecimal total = p.total();
+
+        List<DuePayment> payments = duePaymentRepository.findByBillIdOrderByPaidAtAsc(billId);
+        BigDecimal later = BigDecimal.ZERO;
+        BigDecimal writtenOff = BigDecimal.ZERO;
+        for (DuePayment dp : payments) {
+            if ("WRITE_OFF".equals(dp.getPaymentMethod())) writtenOff = writtenOff.add(dp.getAmount());
+            else later = later.add(dp.getAmount());
+        }
+        BigDecimal settledLater = later.add(writtenOff);
+        if (total.compareTo(settledLater) < 0) {
+            throw new BadRequestException("₹" + settledLater + " was already settled on this bill later — the new total can't be less");
+        }
+        BigDecimal atBilling = request.amountPaid() == null ? total.subtract(settledLater) : money(request.amountPaid());
+        if (atBilling.signum() < 0 || atBilling.add(settledLater).compareTo(total) > 0) {
+            throw new BadRequestException("Amount paid at billing must be between ₹0 and ₹" + total.subtract(settledLater));
+        }
+        BigDecimal due = total.subtract(atBilling).subtract(settledLater);
+
+        // stock: only the difference against the old bill
+        if (movesStock) {
+            OfflineBillItem ref = null;
+            for (UUID id : new TreeSet<>(touched)) {
+                int delta = newQty.getOrDefault(id, 0) - oldQty.getOrDefault(id, 0);
+                if (delta == 0) continue;
+                final UUID pid = id;
+                ref = p.items().stream().filter(i -> i.getProduct() != null && i.getProduct().getId().equals(pid)).findFirst().orElse(null);
+                moveStock(products.get(id), delta, ref, bill, admin, "Bill edited ");
+            }
+        }
+
+        bill.getItems().clear();
+        for (OfflineBillItem item : p.items()) {
+            item.setBill(bill);
+            bill.getItems().add(item);
+        }
+        bill.setCustomerPhone(phone);
+        bill.setCustomerName(blankToNull(request.customerName()));
+        bill.setSubtotal(money(total.add(p.discount())));
+        bill.setDiscount(p.discount());
+        bill.setTotal(total);
+        bill.setPaidAtBilling(atBilling);
+        bill.setAmountPaid(atBilling.add(later));
+        bill.setAmountDue(due);
+        bill.setPaymentMethod(billMethod(request.paymentMethod(), total, atBilling.add(later)));
+        bill.setNotes(blankToNull(request.notes()));
+        if (due.signum() <= 0) {
+            bill.setDueDate(null);
+        } else if (!Objects.equals(request.dueDate(), bill.getDueDate())) {
+            bill.setDueDate(validDueDate(request.dueDate()));
+        }
+        bill.setEditedAt(LocalDateTime.now());
+        bill.setEditCount((bill.getEditCount() == null ? 0 : bill.getEditCount()) + 1);
+        bill = billRepository.save(bill);
+
+        loyaltyService.recordBill(bill, p.redemption(), adminId);
+        loyaltyService.keepNonNegative(oldPhone, adminId, bill);
+        if (!oldPhone.equals(phone)) loyaltyService.keepNonNegative(phone, adminId, bill);
+        bill = billRepository.save(bill);
+        log.info("Bill {} edited: total={}, paid={}, due={}, phone {} -> {}", bill.getBillNumber(), total, bill.getAmountPaid(), due, oldPhone, phone);
+        return toResponse(bill, payments);
+    }
+
+    // ------------------------------------------------------------------ bill building blocks
+
+    /** Line items priced with the bill bargain and loyalty points spread over them (not yet attached to a bill). */
+    private record Priced(BigDecimal total, BigDecimal discount, List<OfflineBillItem> items, LoyaltyService.Redemption redemption) {
+    }
+
+    private Priced price(List<BillItemRequest> req, Map<UUID, Product> products, BigDecimal rawDiscount, String phone, Long redeemPoints) {
+        BigDecimal total = BigDecimal.ZERO;
+        BigDecimal mrpTotal = BigDecimal.ZERO;
+        List<BigDecimal> lineTotals = new ArrayList<>();
+        for (BillItemRequest item : req) {
+            Product product = item.productId() != null ? products.get(item.productId()) : null;
+            BigDecimal qty = BigDecimal.valueOf(item.quantity());
+            BigDecimal line = money(money(item.unitPrice()).multiply(qty));
+            lineTotals.add(line);
+            total = total.add(line);
+            mrpTotal = mrpTotal.add((product != null ? listedPrice(product) : money(item.unitPrice())).multiply(qty));
+        }
+        total = money(total);
+
+        BigDecimal billDiscount = money(rawDiscount);
+        if (billDiscount.compareTo(total) >= 0) {
+            throw new BadRequestException("Bargain discount must be less than the bill total (₹" + total + ")");
+        }
+        total = total.subtract(billDiscount);
+
+        // loyalty points are spent on what is left after the bargain
+        LoyaltyService.Redemption redemption = loyaltyService.prepareRedemption(phone, redeemPoints, total);
+        BigDecimal pointsValue = redemption != null ? redemption.value() : BigDecimal.ZERO.setScale(2);
+        total = total.subtract(pointsValue);
+
+        List<BigDecimal> bargainShares = spread(lineTotals, billDiscount);
+        List<BigDecimal> afterBargain = new ArrayList<>();
+        for (int i = 0; i < lineTotals.size(); i++) afterBargain.add(lineTotals.get(i).subtract(bargainShares.get(i)));
+        List<BigDecimal> pointShares = spread(afterBargain, pointsValue);
+
+        List<OfflineBillItem> items = new ArrayList<>();
+        for (int i = 0; i < req.size(); i++) {
+            BillItemRequest item = req.get(i);
+            Product product = item.productId() != null ? products.get(item.productId()) : null;
+            BigDecimal lineTotal = afterBargain.get(i).subtract(pointShares.get(i));
+            BigDecimal mrp = product != null ? listedPrice(product) : money(item.unitPrice());
+            items.add(OfflineBillItem.builder()
                     .product(product)
-                    .productName(product.getName())
-                    .productSku(product.getSku())
+                    .productName(product != null ? product.getName() : item.name().trim())
+                    .productSku(product != null ? product.getSku() : null)
                     .quantity(item.quantity())
-                    .unitPrice(unitPrice)
+                    .unitPrice(lineTotal.divide(BigDecimal.valueOf(item.quantity()), 2, RoundingMode.HALF_UP))
                     .mrp(mrp)
-                    .costPrice(product.getPurchasingPrice())
+                    .costPrice(product != null ? product.getPurchasingPrice() : null)
                     .discount(money(mrp.multiply(BigDecimal.valueOf(item.quantity())).subtract(lineTotal).max(BigDecimal.ZERO)))
+                    .pointsDiscount(pointShares.get(i).signum() > 0 ? pointShares.get(i) : null)
                     .subtotal(lineTotal)
                     .build());
-
-            int newBalance = product.getStockQuantity() - item.quantity();
-            product.setStockQuantity(newBalance);
-
-            stockMovementRepository.save(StockMovement.builder()
-                    .product(product)
-                    .movementType(MovementType.OFFLINE_SALE)
-                    .quantity(-item.quantity())
-                    .balanceAfter(newBalance)
-                    .movementDate(LocalDateTime.now())
-                    .referenceType("OFFLINE_BILL")
-                    .referenceId(bill.getId().toString())
-                    .createdBy(admin)
-                    .unitCost(unitPrice)
-                    .totalValue(lineTotal)
-                    .remarks("Counter bill " + bill.getBillNumber())
-                    .build());
         }
-        bill = billRepository.save(bill);
-        log.info("Bill {} created: total={}, paid={}, due={}", bill.getBillNumber(), total, paid, due);
-        return toResponse(bill, List.of());
+        return new Priced(total, money(mrpTotal.subtract(total).max(BigDecimal.ZERO)), items, redemption);
+    }
+
+    private static Map<UUID, Integer> qtyByProduct(List<BillItemRequest> items) {
+        Map<UUID, Integer> qty = new HashMap<>();
+        for (BillItemRequest item : items) {
+            if (item.productId() != null) {
+                qty.merge(item.productId(), item.quantity(), Integer::sum);
+            } else if (blankToNull(item.name()) == null) {
+                throw new BadRequestException("Every hand-typed item needs a name");
+            }
+        }
+        return qty;
+    }
+
+    /** Lock products in a stable order (avoids deadlocks between two counters). */
+    private Map<UUID, Product> lockProducts(Set<UUID> ids) {
+        Map<UUID, Product> products = new HashMap<>();
+        for (UUID id : new TreeSet<>(ids)) {
+            Product product = entityManager.find(Product.class, id, LockModeType.PESSIMISTIC_WRITE);
+            if (product == null) {
+                throw new NotFoundException("Product not found");
+            }
+            entityManager.refresh(product, LockModeType.PESSIMISTIC_WRITE);
+            products.put(id, product);
+        }
+        return products;
+    }
+
+    private static void checkCanSell(Product product, int qty) {
+        if (!Boolean.TRUE.equals(product.getActive())) {
+            throw new BadRequestException(product.getName() + " is no longer active");
+        }
+        if (product.getStockQuantity() < qty) {
+            throw new BadRequestException("Only " + product.getStockQuantity() + " in stock for " + product.getName());
+        }
+    }
+
+    /** Take {@code qty} out of stock (negative = put back) and write the stock ledger row. */
+    private void moveStock(Product product, int qty, OfflineBillItem line, OfflineBill bill, User admin, String remark) {
+        int newBalance = product.getStockQuantity() - qty;
+        product.setStockQuantity(newBalance);
+        BigDecimal unit = line != null ? line.getUnitPrice() : null;
+        stockMovementRepository.save(StockMovement.builder()
+                .product(product)
+                .movementType(qty > 0 ? MovementType.OFFLINE_SALE : MovementType.ADJUSTMENT)
+                .quantity(-qty)
+                .balanceAfter(newBalance)
+                .movementDate(LocalDateTime.now())
+                .referenceType(remark.startsWith("Counter") ? "OFFLINE_BILL" : "OFFLINE_BILL_EDIT")
+                .referenceId(bill.getId().toString())
+                .createdBy(admin)
+                .unitCost(unit)
+                .totalValue(unit != null ? money(unit.multiply(BigDecimal.valueOf(Math.abs(qty)))) : null)
+                .remarks(remark + bill.getBillNumber())
+                .build());
+    }
+
+    private static String billMethod(String requested, BigDecimal total, BigDecimal paid) {
+        String method = requested == null || requested.isBlank() ? "CASH" : requested.trim().toUpperCase();
+        if ("POINTS".equals(method) || "DUE".equals(method)) method = "CASH";   // re-derived below
+        if (!PAYMENT_METHODS.contains(method)) {
+            throw new BadRequestException("Invalid payment method");
+        }
+        if (total.signum() == 0) return "POINTS";   // fully paid with loyalty points
+        if (paid.signum() == 0) return "DUE";
+        return method;
     }
 
     /**
@@ -262,6 +416,7 @@ public class BillingService {
             item.setBill(bill);
             bill.getItems().add(item);
         }
+        loyaltyService.recordBill(bill, null, adminId);   // earns only if "manual entries" is ticked in loyalty settings
         bill = billRepository.save(bill);
         log.info("Manual due {} for {}: total={}, paid={}, due={}", bill.getBillNumber(), phone, total, paid, due);
         return toResponse(bill, List.of());
@@ -299,6 +454,7 @@ public class BillingService {
         }
         String note = "Bargain discount ₹" + amount + (request.note() != null && !request.note().isBlank() ? " — " + request.note().trim() : "");
         bill.setNotes(bill.getNotes() == null ? note : bill.getNotes() + " | " + note);
+        loyaltyService.reEarn(bill, null, "Bargain after billing");
         log.info("Bill {}: bargain discount {} applied, due now {}", bill.getBillNumber(), amount, bill.getAmountDue());
         return toResponse(billRepository.save(bill), duePaymentRepository.findByBillIdOrderByPaidAtAsc(billId));
     }
@@ -443,6 +599,7 @@ public class BillingService {
                     .remarks("Bill voided: " + bill.getBillNumber())
                     .build());
         }
+        loyaltyService.reverseBill(bill, adminId, "Bill voided", true);
         bill.setVoided(true);
         bill.setVoidedAt(LocalDateTime.now());
         bill.setVoidReason(request.reason().trim());
@@ -654,7 +811,7 @@ public class BillingService {
     private BillResponse toResponse(OfflineBill b, List<DuePayment> payments) {
         List<BillItemResponse> items = b.getItems().stream()
                 .map(i -> new BillItemResponse(i.getProduct() != null ? i.getProduct().getId() : null, i.getProductName(), i.getProductSku(), i.getQuantity(),
-                        i.getMrp(), i.getUnitPrice(), i.getCostPrice(), i.getSubtotal()))
+                        i.getMrp(), i.getUnitPrice(), i.getCostPrice(), i.getSubtotal(), i.getPointsDiscount()))
                 .toList();
         int qty = b.getItems().stream().mapToInt(OfflineBillItem::getQuantity).sum();
         List<PaymentResponse> paymentList = payments == null ? null : payments.stream()
@@ -670,6 +827,8 @@ public class BillingService {
         return new BillResponse(b.getId(), b.getBillNumber(), TimeUtil.format(b.getBillDate()), b.getCustomerName(), b.getCustomerPhone(),
                 items, qty, b.getSubtotal(), b.getDiscount(), b.getTotal(), b.getAmountPaid(), b.getAmountDue(), b.getPaymentMethod(),
                 b.getNotes(), createdBy, Boolean.TRUE.equals(b.getVoided()), b.getVoidReason(),
-                b.getSource() != null ? b.getSource() : "POS", b.getDueDate(), writtenOff, paymentList);
+                b.getSource() != null ? b.getSource() : "POS", b.getDueDate(), writtenOff, paymentList,
+                b.getLoyaltyPointsEarned(), b.getLoyaltyPointsRedeemed(), b.getLoyaltyRedeemedValue(), b.getLoyaltyBalanceAfter(),
+                b.getPaidAtBilling(), TimeUtil.format(b.getEditedAt()), b.getEditCount() == null ? 0 : b.getEditCount());
     }
 }

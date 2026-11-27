@@ -77,4 +77,7 @@ public class Order {
     private LocalDateTime updatedAt;
 
     private LocalDateTime deliveredAt;
+
+    /** Loyalty points given for this order on delivery (null = none). */
+    private Long loyaltyPointsEarned;
 }

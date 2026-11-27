@@ -1,0 +1,81 @@
+package com.divinecorner.dto.loyalty;
+
+import jakarta.validation.constraints.DecimalMax;
+import jakarta.validation.constraints.DecimalMin;
+import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Size;
+
+import java.math.BigDecimal;
+import java.util.List;
+import java.util.UUID;
+
+/** Request/response shapes for the loyalty points program. */
+public final class LoyaltyDtos {
+
+    private LoyaltyDtos() {
+    }
+
+    public record LoyaltySettingsRequest(
+            @NotNull Boolean enabled,
+            @Size(max = 60) String programName,
+            /** % of the bill amount given back, 0 - 100. */
+            @NotNull @DecimalMin("0.00") @DecimalMax("100.00") BigDecimal earnPercent,
+            /** Rs 1 = this many points. */
+            @NotNull @DecimalMin("0.01") @DecimalMax("10000.00") BigDecimal pointsPerRupee,
+            @Min(0) Long minRedeemPoints,
+            /** Where points are earned; null keeps the current choice. */
+            Boolean earnOnPos,
+            Boolean earnOnOnline,
+            Boolean earnOnManual) {
+    }
+
+    public record LoyaltySettingsResponse(
+            boolean enabled,
+            String programName,
+            BigDecimal earnPercent,
+            BigDecimal pointsPerRupee,
+            long minRedeemPoints,
+            boolean earnOnPos,
+            boolean earnOnOnline,
+            boolean earnOnManual,
+            /** Rupee value of a single point, for display. */
+            BigDecimal rupeesPerPoint,
+            long customers,
+            long outstandingPoints,
+            BigDecimal outstandingValue,
+            String updatedAt) {
+    }
+
+    public record LoyaltyTransactionResponse(
+            UUID id,
+            String type,
+            long points,
+            long balanceAfter,
+            BigDecimal amount,
+            UUID billId,
+            UUID orderId,
+            String billNumber,
+            String note,
+            String createdAt) {
+    }
+
+    public record LoyaltyAccountResponse(
+            String customerPhone,
+            String customerName,
+            long balance,
+            /** What the balance is worth off a bill today. */
+            BigDecimal balanceValue,
+            long totalEarned,
+            long totalRedeemed,
+            String lastActivity,
+            List<LoyaltyTransactionResponse> transactions) {
+    }
+
+    /** Admin correction: positive adds points, negative takes them away. */
+    public record LoyaltyAdjustRequest(
+            @NotNull Long points,
+            @Size(max = 100) String customerName,
+            @NotNull @Size(min = 2, max = 300) String note) {
+    }
+}

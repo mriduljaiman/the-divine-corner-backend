@@ -91,6 +91,25 @@ public class OfflineBill {
     @Column(length = 1000)
     private String notes;
 
+    // ---- loyalty points (null on bills made before the program existed)
+
+    /** Points added to the customer for this bill. */
+    private Long loyaltyPointsEarned;
+
+    /** Points the customer spent on this bill. */
+    private Long loyaltyPointsRedeemed;
+
+    /** Rupees taken off the bill for the redeemed points (already inside discount/total). */
+    private BigDecimal loyaltyRedeemedValue;
+
+    /** Customer's balance right after this bill, printed on the receipt. */
+    private Long loyaltyBalanceAfter;
+
+    /** Last time the bill was changed after saving, and how many times. */
+    private LocalDateTime editedAt;
+
+    private Integer editCount;
+
     /**
      * For offline mode support
      * TRUE if created offline and synced later

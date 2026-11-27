@@ -24,7 +24,9 @@ public final class PosDtos {
     // ------------------------------------------------------------------ billing
 
     public record BillItemRequest(
-            @NotNull UUID productId,
+            /** Null = item typed by hand (not in inventory, no stock change); then name is required. */
+            UUID productId,
+            @Size(max = 200) String name,
             @NotNull @Min(1) Integer quantity,
             /** Price actually charged per unit (after bargaining). */
             @NotNull @DecimalMin(value = "0.01") BigDecimal unitPrice) {
@@ -41,7 +43,9 @@ public final class PosDtos {
             /** Promise date for the due part (optional). */
             LocalDate dueDate,
             /** Bargain on the whole bill ("₹30 bill, settled at ₹20" -> 10). Not a due. */
-            @DecimalMin(value = "0.00") BigDecimal billDiscount) {
+            @DecimalMin(value = "0.00") BigDecimal billDiscount,
+            /** Loyalty points the customer spends on this bill (taken off after the bargain). */
+            @Min(0) Long redeemPoints) {
     }
 
     /** Lower the price of an existing bill after a bargain; reduces what is owed, never a payment. */
@@ -81,7 +85,8 @@ public final class PosDtos {
             BigDecimal mrp,
             BigDecimal unitPrice,
             BigDecimal costPrice,
-            BigDecimal subtotal) {
+            BigDecimal subtotal,
+            BigDecimal pointsDiscount) {
     }
 
     public record PaymentResponse(UUID id, BigDecimal amount, String paymentMethod, String note, String paidAt) {
@@ -108,7 +113,14 @@ public final class PosDtos {
             String source,
             LocalDate dueDate,
             BigDecimal writtenOff,
-            List<PaymentResponse> payments) {
+            List<PaymentResponse> payments,
+            Long loyaltyPointsEarned,
+            Long loyaltyPointsRedeemed,
+            BigDecimal loyaltyRedeemedValue,
+            Long loyaltyBalanceAfter,
+            BigDecimal paidAtBilling,
+            String editedAt,
+            int editCount) {
     }
 
     public record RecordPaymentRequest(
