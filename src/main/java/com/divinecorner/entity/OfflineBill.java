@@ -114,6 +114,9 @@ public class OfflineBill {
     /** Customer's balance right after this bill, printed on the receipt. */
     private Long loyaltyBalanceAfter;
 
+    /** When the "your TDC points" WhatsApp message was sent for this bill (allowed once per bill). */
+    private LocalDateTime loyaltyMsgSentAt;
+
     /** Last time the bill was changed after saving, and how many times. */
     private LocalDateTime editedAt;
 

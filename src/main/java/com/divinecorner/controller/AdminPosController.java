@@ -55,6 +55,12 @@ public class AdminPosController {
         return ResponseEntity.ok(billingService.updateBill(adminId, id, request));
     }
 
+    /** Record that the TDC points WhatsApp message was sent (once per bill). */
+    @PostMapping("/bills/{id}/loyalty-message")
+    public ResponseEntity<BillResponse> loyaltyMessageSent(@PathVariable UUID id) {
+        return ResponseEntity.ok(billingService.markLoyaltyMessageSent(id));
+    }
+
     @PostMapping("/bills/{id}/payments")
     public ResponseEntity<BillResponse> recordPayment(@AuthenticationPrincipal UUID adminId, @PathVariable UUID id,
                                                       @Valid @RequestBody RecordPaymentRequest request) {

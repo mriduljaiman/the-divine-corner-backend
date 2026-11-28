@@ -85,6 +85,7 @@ public class LoyaltyService {
         if (req.earnOnPos() != null) s.setEarnOnPos(req.earnOnPos());
         if (req.earnOnOnline() != null) s.setEarnOnOnline(req.earnOnOnline());
         if (req.earnOnManual() != null) s.setEarnOnManual(req.earnOnManual());
+        if (req.redeemMinBill() != null) s.setRedeemMinBill(req.redeemMinBill().setScale(2, RoundingMode.HALF_UP));
         // the program runs whenever at least one place is ticked; all unticked = switched off
         s.setEnabled(!Boolean.FALSE.equals(s.getEarnOnPos()) || Boolean.TRUE.equals(s.getEarnOnOnline())
                 || Boolean.TRUE.equals(s.getEarnOnManual()));
@@ -123,6 +124,11 @@ public class LoyaltyService {
             case MANUAL -> Boolean.TRUE.equals(s.getEarnOnManual());
             default -> !Boolean.FALSE.equals(s.getEarnOnPos());
         };
+    }
+
+    /** Smallest bill (Rs) on which points can be taken off; 0 = any bill. */
+    public static BigDecimal redeemMinBill(LoyaltySettings s) {
+        return s.getRedeemMinBill() == null ? BigDecimal.ZERO.setScale(2) : s.getRedeemMinBill();
     }
 
     /** Rupee value of {@code points}, rounded down to the paisa. */
@@ -168,6 +174,10 @@ public class LoyaltyService {
         }
         if (balance < s.getMinRedeemPoints()) {
             throw new BadRequestException("At least " + s.getMinRedeemPoints() + " points are needed to redeem");
+        }
+        BigDecimal minBill = redeemMinBill(s);
+        if (pts > 0 && billAmount.compareTo(minBill) < 0) {
+            throw new BadRequestException("Points can be taken off only on bills of Rs " + minBill.stripTrailingZeros().toPlainString() + " or more");
         }
         long max = pointsCovering(billAmount, s);
         if (pts > max) {
@@ -328,12 +338,8 @@ public class LoyaltyService {
 
     private static String orderPhone(Order order) {
         for (String raw : new String[]{order.getCustomerPhone(), order.getUser() != null ? order.getUser().getPhone() : null}) {
-            if (raw == null || raw.isBlank()) continue;
-            try {
-                return BillingService.normalizePhone(raw);
-            } catch (BadRequestException ignored) {
-                // try the next number
-            }
+            String phone = BillingService.readStoredPhone(raw);
+            if (phone != null) return phone;
         }
         return null;
     }
@@ -454,15 +460,10 @@ public class LoyaltyService {
     public MyLoyaltyResponse myLoyalty(UUID userId) {
         LoyaltySettings s = settings();
         User user = userRepository.findById(userId).orElseThrow(() -> new BadRequestException("User not found"));
-        String phone = null;
-        try {
-            if (user.getPhone() != null && !user.getPhone().isBlank()) phone = BillingService.normalizePhone(user.getPhone());
-        } catch (BadRequestException ignored) {
-            // no usable mobile number on the profile yet
-        }
+        String phone = BillingService.readStoredPhone(user.getPhone());
         List<LoyaltyGiftResponse> gifts = isOn(s) ? gifts(true) : List.of();
         if (phone == null) {
-            return new MyLoyaltyResponse(isOn(s), s.getProgramName(), null, 0, BigDecimal.ZERO.setScale(2), s.getEarnPercent(), gifts, List.of());
+            return new MyLoyaltyResponse(isOn(s), s.getProgramName(), null, 0, BigDecimal.ZERO.setScale(2), s.getEarnPercent(), redeemMinBill(s), gifts, List.of());
         }
         String shop = TenantContext.currentShopId();
         LoyaltyAccount a = accountRepository.findByShopIdAndCustomerPhone(shop, phone).orElse(null);
@@ -475,7 +476,7 @@ public class LoyaltyService {
                                 : null))
                 .toList();
         long balance = a == null ? 0 : Math.max(a.getBalance(), 0);
-        return new MyLoyaltyResponse(isOn(s), s.getProgramName(), phone, balance, valueOf(balance, s), s.getEarnPercent(), gifts, history);
+        return new MyLoyaltyResponse(isOn(s), s.getProgramName(), phone, balance, valueOf(balance, s), s.getEarnPercent(), redeemMinBill(s), gifts, history);
     }
 
     // ------------------------------------------------------------------ helpers
@@ -512,6 +513,7 @@ public class LoyaltyService {
         return new LoyaltySettingsResponse(isOn(s), s.getProgramName(), s.getEarnPercent(),
                 s.getPointsPerRupee(), nz(s.getMinRedeemPoints()),
                 !Boolean.FALSE.equals(s.getEarnOnPos()), Boolean.TRUE.equals(s.getEarnOnOnline()), Boolean.TRUE.equals(s.getEarnOnManual()),
+                redeemMinBill(s),
                 BigDecimal.ONE.divide(s.getPointsPerRupee(), 4, RoundingMode.HALF_UP).stripTrailingZeros(),
                 customers, pts, valueOf(pts, s), TimeUtil.format(s.getUpdatedAt()));
     }

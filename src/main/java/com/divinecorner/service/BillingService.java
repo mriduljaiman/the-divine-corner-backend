@@ -50,18 +50,31 @@ public class BillingService {
     private final EntityManager entityManager;
     private final LoyaltyService loyaltyService;
 
-    /** Accepts "98765 43210", "+91-9876543210", "09876543210" ... and returns the 10 digit number. */
+    /**
+     * Mobile numbers typed anywhere (billing, orders, sign-up, profile, admin) must be exactly 10 digits:
+     * no +91, no leading 0, no spaces. Shop rule.
+     */
     public static String normalizePhone(String raw) {
-        if (raw == null) {
-            throw new BadRequestException("Customer mobile number is required");
+        if (raw == null || raw.isBlank()) {
+            throw new BadRequestException("Mobile number is required");
         }
+        String phone = raw.trim();
+        if (!INDIAN_MOBILE.matcher(phone).matches()) {
+            throw new BadRequestException("Mobile number must be exactly 10 digits");
+        }
+        return phone;
+    }
+
+    /**
+     * For numbers already stored in older formats ("+91 98765 43210", "09876543210"): returns the
+     * 10 digits, or null when it can't be read. Never used for new input.
+     */
+    public static String readStoredPhone(String raw) {
+        if (raw == null) return null;
         String digits = raw.replaceAll("\\D", "");
         if (digits.length() == 12 && digits.startsWith("91")) digits = digits.substring(2);
         if (digits.length() == 11 && digits.startsWith("0")) digits = digits.substring(1);
-        if (!INDIAN_MOBILE.matcher(digits).matches()) {
-            throw new BadRequestException("Enter a valid 10-digit mobile number");
-        }
-        return digits;
+        return INDIAN_MOBILE.matcher(digits).matches() ? digits : null;
     }
 
     @Transactional
@@ -492,6 +505,21 @@ public class BillingService {
         return shares;
     }
 
+    /** The "your TDC points" WhatsApp message can be sent once per bill; the next bill allows it again. */
+    @Transactional
+    public BillResponse markLoyaltyMessageSent(UUID billId) {
+        OfflineBill bill = findBill(billId);
+        entityManager.refresh(bill, LockModeType.PESSIMISTIC_WRITE);
+        if (Boolean.TRUE.equals(bill.getVoided())) {
+            throw new BadRequestException("Bill is void");
+        }
+        if (bill.getLoyaltyMsgSentAt() != null) {
+            throw new BadRequestException("TDC points message was already sent for this bill on " + TimeUtil.format(bill.getLoyaltyMsgSentAt()));
+        }
+        bill.setLoyaltyMsgSentAt(LocalDateTime.now());
+        return toResponse(billRepository.save(bill), duePaymentRepository.findByBillIdOrderByPaidAtAsc(billId));
+    }
+
     @Transactional
     public BillResponse setDueDate(UUID billId, DueDateRequest request) {
         OfflineBill bill = findBill(billId);
@@ -831,7 +859,7 @@ public class BillingService {
                 b.getSource() != null ? b.getSource() : "POS", b.getDueDate(), writtenOff, paymentList,
                 b.getLoyaltyPointsEarned(), b.getLoyaltyPointsRedeemed(), b.getLoyaltyRedeemedValue(), b.getLoyaltyBalanceAfter(),
                 b.getPaidAtBilling(), TimeUtil.format(b.getEditedAt()), b.getEditCount() == null ? 0 : b.getEditCount(),
-                b.getLoyaltyGiftPoints(), b.getLoyaltyGifts(), giftIds(b.getLoyaltyGiftIds()));
+                b.getLoyaltyGiftPoints(), b.getLoyaltyGifts(), giftIds(b.getLoyaltyGiftIds()), TimeUtil.format(b.getLoyaltyMsgSentAt()));
     }
 
     private static List<UUID> giftIds(String csv) {

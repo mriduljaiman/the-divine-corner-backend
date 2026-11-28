@@ -12,6 +12,8 @@ public interface UserRepository extends JpaRepository<User, UUID> {
     Optional<User> findByEmail(String email);
     boolean existsByEmail(String email);
     boolean existsByPhone(String phone);
+
+    boolean existsByPhoneAndIdNot(String phone, UUID id);
     Page<User> findByRole(UserRole role, Pageable pageable);
     long countByRole(UserRole role);
     long countByRoleAndCreatedAtGreaterThanEqual(UserRole role, java.time.LocalDateTime from);

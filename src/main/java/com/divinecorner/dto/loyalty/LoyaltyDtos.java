@@ -17,7 +17,8 @@ public final class LoyaltyDtos {
     }
 
     public record LoyaltySettingsRequest(
-            @NotNull Boolean enabled,
+            /** Ignored: the program is ON when any earning place is ticked. */
+            Boolean enabled,
             @Size(max = 60) String programName,
             /** % of the bill amount given back, 0 - 100. */
             @NotNull @DecimalMin("0.00") @DecimalMax("100.00") BigDecimal earnPercent,
@@ -27,7 +28,9 @@ public final class LoyaltyDtos {
             /** Where points are earned; null keeps the current choice. */
             Boolean earnOnPos,
             Boolean earnOnOnline,
-            Boolean earnOnManual) {
+            Boolean earnOnManual,
+            /** Points come off only on bills of at least this many rupees (0 = any bill). */
+            @DecimalMin("0.00") BigDecimal redeemMinBill) {
     }
 
     public record LoyaltySettingsResponse(
@@ -39,6 +42,7 @@ public final class LoyaltyDtos {
             boolean earnOnPos,
             boolean earnOnOnline,
             boolean earnOnManual,
+            BigDecimal redeemMinBill,
             /** Rupee value of a single point, for display. */
             BigDecimal rupeesPerPoint,
             long customers,
@@ -96,6 +100,7 @@ public final class LoyaltyDtos {
             long balance,
             BigDecimal balanceValue,
             BigDecimal earnPercent,
+            BigDecimal redeemMinBill,
             List<LoyaltyGiftResponse> gifts,
             List<MyLoyaltyEntry> history) {
     }

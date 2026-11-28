@@ -71,10 +71,12 @@ public class AuthService {
             throw new BadRequestException("Email already registered");
         }
 
-        if (request.getPhone() != null && !request.getPhone().isBlank()
-                && userRepository.existsByPhone(request.getPhone())) {
-            throw new BadRequestException("Mobile number already registered");
+        // Mobile number is required: it is the customer's identity for bills and loyalty points.
+        String phone = BillingService.normalizePhone(request.getPhone());
+        if (userRepository.existsByPhone(phone)) {
+            throw new BadRequestException("This mobile number is already registered");
         }
+        request.setPhone(phone);
 
         if (!otpService.verifyAndConsume(request.getEmail(), request.getOtp())) {
             throw new BadRequestException("Invalid or expired OTP");

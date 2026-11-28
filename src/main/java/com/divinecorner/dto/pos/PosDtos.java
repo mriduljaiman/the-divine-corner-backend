@@ -125,7 +125,8 @@ public final class PosDtos {
             int editCount,
             Long loyaltyGiftPoints,
             String loyaltyGifts,
-            List<UUID> loyaltyGiftIds) {
+            List<UUID> loyaltyGiftIds,
+            String loyaltyMsgSentAt) {
     }
 
     public record RecordPaymentRequest(

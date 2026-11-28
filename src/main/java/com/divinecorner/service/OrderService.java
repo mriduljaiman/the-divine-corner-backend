@@ -106,7 +106,7 @@ public class OrderService {
         order.setShippingState(request.getShippingState().trim());
         order.setShippingZipCode(request.getShippingZipCode().trim());
         order.setShippingCountry(request.getShippingCountry().trim());
-        order.setCustomerPhone(request.getCustomerPhone().trim());
+        order.setCustomerPhone(BillingService.normalizePhone(request.getCustomerPhone()));   // exactly 10 digits
         order.setCustomerEmail(request.getCustomerEmail().trim());
         // Only Cash on Delivery is supported for now
         order.setPaymentMethod("COD");

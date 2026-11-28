@@ -31,13 +31,53 @@ public class UserService {
         return mapToUserResponse(user);
     }
 
+    /**
+     * The mobile number links a customer to their bills and loyalty points, so a customer may set it once
+     * (required, unique) but never change it themselves — otherwise anyone could type another person's
+     * number and see their points. The shop changes it from the admin panel when really needed.
+     */
+    private String profilePhone(User user, String requested) {
+        String current = blankToNull(user.getPhone());
+        if (current != null) {
+            if (requested == null || requested.isBlank() || requested.trim().equals(current)) return current;
+            String wanted = BillingService.normalizePhone(requested);
+            String stored = BillingService.readStoredPhone(current);
+            String have = stored != null ? stored : current;
+            if (!wanted.equals(have)) {
+                throw new BadRequestException("Mobile number can't be changed here. Please contact the shop to change it.");
+            }
+            return current;
+        }
+        String phone = BillingService.normalizePhone(requested);   // required when not set yet
+        if (userRepository.existsByPhoneAndIdNot(phone, user.getId())) {
+            throw new BadRequestException("This mobile number is already linked to another account");
+        }
+        return phone;
+    }
+
+    /** Admin: set or correct a customer's mobile number. */
+    @Transactional
+    public UserResponse setPhoneByAdmin(UUID userId, String rawPhone) {
+        User user = findUserById(userId);
+        String phone = BillingService.normalizePhone(rawPhone);
+        if (userRepository.existsByPhoneAndIdNot(phone, userId)) {
+            throw new BadRequestException("This mobile number is already linked to another account");
+        }
+        user.setPhone(phone);
+        return mapToUserResponse(userRepository.save(user));
+    }
+
+    private static String blankToNull(String s) {
+        return s == null || s.isBlank() ? null : s.trim();
+    }
+
     @Transactional
     public UserResponse updateProfile(UUID userId, UpdateProfileRequest request) {
         User user = findUserById(userId);
 
         user.setFirstName(request.getFirstName());
         user.setLastName(request.getLastName());
-        user.setPhone(request.getPhone());
+        user.setPhone(profilePhone(user, request.getPhone()));
         user.setAddress(request.getAddress());
         user.setCity(request.getCity());
         user.setState(request.getState());

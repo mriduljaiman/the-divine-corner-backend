@@ -42,6 +42,12 @@ public class AdminUserController {
                 .build());
     }
 
+    /** Set or correct a customer's mobile number (customers can't change it themselves). */
+    @PutMapping("/{id}/phone")
+    public ResponseEntity<UserResponse> setPhone(@PathVariable UUID id, @RequestBody java.util.Map<String, String> body) {
+        return ResponseEntity.ok(userService.setPhoneByAdmin(id, body.get("phone")));
+    }
+
     @PutMapping("/{id}/toggle-status")
     public ResponseEntity<UserResponse> toggleUserStatus(@PathVariable UUID id) {
         return ResponseEntity.ok(userService.toggleUserStatus(id));

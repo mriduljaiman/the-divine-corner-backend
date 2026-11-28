@@ -56,6 +56,11 @@ public class LoyaltySettings {
     @Builder.Default
     private Boolean earnOnManual = false;
 
+    /** Points come off a bill only when the bill (after bargain) is at least this much, e.g. Rs 300. */
+    @Builder.Default
+    @Column(precision = 10, scale = 2)
+    private BigDecimal redeemMinBill = BigDecimal.ZERO;
+
     /** A customer needs at least this many points before they can use them. */
     @Builder.Default
     private Long minRedeemPoints = 0L;
