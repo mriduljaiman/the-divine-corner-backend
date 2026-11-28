@@ -45,7 +45,9 @@ public final class PosDtos {
             /** Bargain on the whole bill ("₹30 bill, settled at ₹20" -> 10). Not a due. */
             @DecimalMin(value = "0.00") BigDecimal billDiscount,
             /** Loyalty points the customer spends on this bill (taken off after the bargain). */
-            @Min(0) Long redeemPoints) {
+            @Min(0) Long redeemPoints,
+            /** Free gifts taken for points instead of money off (one id per gift). */
+            @Size(max = 20) List<UUID> giftIds) {
     }
 
     /** Lower the price of an existing bill after a bargain; reduces what is owed, never a payment. */
@@ -120,7 +122,10 @@ public final class PosDtos {
             Long loyaltyBalanceAfter,
             BigDecimal paidAtBilling,
             String editedAt,
-            int editCount) {
+            int editCount,
+            Long loyaltyGiftPoints,
+            String loyaltyGifts,
+            List<UUID> loyaltyGiftIds) {
     }
 
     public record RecordPaymentRequest(

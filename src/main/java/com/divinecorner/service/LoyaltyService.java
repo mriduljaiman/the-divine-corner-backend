@@ -3,12 +3,16 @@ package com.divinecorner.service;
 import com.divinecorner.dto.loyalty.LoyaltyDtos.*;
 import com.divinecorner.dto.response.PageResponse;
 import com.divinecorner.entity.LoyaltyAccount;
+import com.divinecorner.entity.LoyaltyGift;
+import com.divinecorner.entity.User;
 import com.divinecorner.entity.LoyaltySettings;
 import com.divinecorner.entity.LoyaltyTransaction;
 import com.divinecorner.entity.OfflineBill;
 import com.divinecorner.entity.Order;
 import com.divinecorner.exception.BadRequestException;
 import com.divinecorner.repository.LoyaltyAccountRepository;
+import com.divinecorner.repository.LoyaltyGiftRepository;
+import com.divinecorner.repository.UserRepository;
 import com.divinecorner.repository.LoyaltySettingsRepository;
 import com.divinecorner.repository.LoyaltyTransactionRepository;
 import com.divinecorner.tenant.TenantContext;
@@ -45,6 +49,7 @@ public class LoyaltyService {
     public static final String EARN_REVERSED = "EARN_REVERSED";
     public static final String REDEEM_REFUNDED = "REDEEM_REFUNDED";
     public static final String ADJUST = "ADJUST";
+    public static final String GIFT = "GIFT";
 
     /** Sales channels that can each be switched on for earning. */
     public static final String POS = "POS";
@@ -54,6 +59,8 @@ public class LoyaltyService {
     private final LoyaltySettingsRepository settingsRepository;
     private final LoyaltyAccountRepository accountRepository;
     private final LoyaltyTransactionRepository transactionRepository;
+    private final LoyaltyGiftRepository giftRepository;
+    private final UserRepository userRepository;
 
     // ------------------------------------------------------------------ settings
 
@@ -71,7 +78,6 @@ public class LoyaltyService {
     @Transactional
     public LoyaltySettingsResponse updateSettings(LoyaltySettingsRequest req) {
         LoyaltySettings s = settings();
-        s.setEnabled(req.enabled());
         if (req.programName() != null && !req.programName().isBlank()) s.setProgramName(req.programName().trim());
         s.setEarnPercent(req.earnPercent().setScale(2, RoundingMode.HALF_UP));
         s.setPointsPerRupee(req.pointsPerRupee().setScale(2, RoundingMode.HALF_UP));
@@ -79,9 +85,12 @@ public class LoyaltyService {
         if (req.earnOnPos() != null) s.setEarnOnPos(req.earnOnPos());
         if (req.earnOnOnline() != null) s.setEarnOnOnline(req.earnOnOnline());
         if (req.earnOnManual() != null) s.setEarnOnManual(req.earnOnManual());
+        // the program runs whenever at least one place is ticked; all unticked = switched off
+        s.setEnabled(!Boolean.FALSE.equals(s.getEarnOnPos()) || Boolean.TRUE.equals(s.getEarnOnOnline())
+                || Boolean.TRUE.equals(s.getEarnOnManual()));
         s = settingsRepository.saveAndFlush(s);
-        log.info("Loyalty settings updated: enabled={}, earn={}%, Rs1={} points, min={}, pos/online/manual={}/{}/{}",
-                s.getEnabled(), s.getEarnPercent(), s.getPointsPerRupee(), s.getMinRedeemPoints(),
+        log.info("Loyalty settings updated: on={}, earn={}%, Rs1={} points, min={}, pos/online/manual={}/{}/{}",
+                isOn(s), s.getEarnPercent(), s.getPointsPerRupee(), s.getMinRedeemPoints(),
                 earnsOn(s, POS), earnsOn(s, ONLINE), earnsOn(s, MANUAL));
         return toResponse(s);
     }
@@ -90,14 +99,25 @@ public class LoyaltyService {
 
     /** Points a purchase of {@code amount} earns. */
     public static long pointsFor(BigDecimal amount, LoyaltySettings s) {
-        if (amount == null || amount.signum() <= 0 || !Boolean.TRUE.equals(s.getEnabled())) return 0;
+        if (amount == null || amount.signum() <= 0 || !isOn(s)) return 0;
         return amount.multiply(s.getEarnPercent()).multiply(s.getPointsPerRupee())
                 .divide(BigDecimal.valueOf(100), 0, RoundingMode.FLOOR).longValue();
     }
 
+    /**
+     * Is the program running? Yes when any earning place is ticked. (Rows saved before the
+     * checkboxes existed fall back to the old ON/OFF switch.)
+     */
+    public static boolean isOn(LoyaltySettings s) {
+        boolean anyTicked = Boolean.TRUE.equals(s.getEarnOnPos()) || Boolean.TRUE.equals(s.getEarnOnOnline())
+                || Boolean.TRUE.equals(s.getEarnOnManual());
+        boolean anySet = s.getEarnOnPos() != null || s.getEarnOnOnline() != null || s.getEarnOnManual() != null;
+        return anySet ? anyTicked : Boolean.TRUE.equals(s.getEnabled());
+    }
+
     /** Is earning switched on for this channel (POS / ONLINE / MANUAL)? Older rows without the flag: POS only. */
     public static boolean earnsOn(LoyaltySettings s, String channel) {
-        if (!Boolean.TRUE.equals(s.getEnabled())) return false;
+        if (!isOn(s)) return false;
         return switch (channel) {
             case ONLINE -> Boolean.TRUE.equals(s.getEarnOnOnline());
             case MANUAL -> Boolean.TRUE.equals(s.getEarnOnManual());
@@ -119,8 +139,11 @@ public class LoyaltyService {
 
     // ------------------------------------------------------------------ used by billing (inside its transaction)
 
-    /** Result of taking points off a bill before it is saved. */
-    public record Redemption(LoyaltyAccount account, long points, BigDecimal value) {
+    /** Points a bill will use: money off ({@code points} worth {@code value}) and/or free gifts. */
+    public record Redemption(LoyaltyAccount account, long points, BigDecimal value, List<LoyaltyGift> gifts) {
+        long giftPoints() {
+            return gifts.stream().mapToLong(LoyaltyGift::getPointsCost).sum();
+        }
     }
 
     /**
@@ -128,25 +151,29 @@ public class LoyaltyService {
      * the billing transaction commits; {@link #recordBill} writes the ledger rows once the bill has an id.
      */
     @Transactional(propagation = Propagation.MANDATORY)
-    public Redemption prepareRedemption(String phone, Long requestedPoints, BigDecimal billAmount) {
-        if (requestedPoints == null || requestedPoints <= 0) return null;
+    public Redemption prepareRedemption(String phone, Long requestedPoints, BigDecimal billAmount, List<UUID> giftIds) {
+        long pts = requestedPoints == null ? 0 : requestedPoints;
+        List<LoyaltyGift> gifts = resolveGifts(giftIds);
+        if (pts <= 0 && gifts.isEmpty()) return null;
         LoyaltySettings s = settings();
-        if (!Boolean.TRUE.equals(s.getEnabled())) {
+        if (!isOn(s)) {
             throw new BadRequestException("Loyalty points are switched off");
         }
         LoyaltyAccount account = lockAccount(phone, null);
         long balance = account.getBalance();
-        if (requestedPoints > balance) {
-            throw new BadRequestException("Customer has only " + Math.max(balance, 0) + " points");
+        long giftPoints = gifts.stream().mapToLong(LoyaltyGift::getPointsCost).sum();
+        if (pts + giftPoints > balance) {
+            throw new BadRequestException("Customer has only " + Math.max(balance, 0) + " points"
+                    + (giftPoints > 0 ? " (gifts need " + giftPoints + ")" : ""));
         }
         if (balance < s.getMinRedeemPoints()) {
             throw new BadRequestException("At least " + s.getMinRedeemPoints() + " points are needed to redeem");
         }
         long max = pointsCovering(billAmount, s);
-        if (requestedPoints > max) {
+        if (pts > max) {
             throw new BadRequestException("Only " + max + " points can be used on a bill of Rs " + billAmount);
         }
-        return new Redemption(account, requestedPoints, valueOf(requestedPoints, s));
+        return new Redemption(account, Math.max(pts, 0), valueOf(pts, s), gifts);
     }
 
     /**
@@ -162,11 +189,20 @@ public class LoyaltyService {
 
         LoyaltyAccount account = redemption != null ? redemption.account() : lockAccount(bill.getCustomerPhone(), bill.getCustomerName());
         if (bill.getCustomerName() != null) account.setCustomerName(bill.getCustomerName());
-        if (redemption != null) {
+        if (redemption != null && redemption.points() > 0) {
             move(account, REDEEM, -redemption.points(), redemption.value(), bill, adminId, null);
             account.setTotalRedeemed(account.getTotalRedeemed() + redemption.points());
             bill.setLoyaltyPointsRedeemed(redemption.points());
             bill.setLoyaltyRedeemedValue(redemption.value());
+        }
+        if (redemption != null && !redemption.gifts().isEmpty()) {
+            for (LoyaltyGift g : redemption.gifts()) {
+                move(account, GIFT, -g.getPointsCost(), null, bill, adminId, g.getName());
+            }
+            account.setTotalRedeemed(account.getTotalRedeemed() + redemption.giftPoints());
+            bill.setLoyaltyGiftPoints(redemption.giftPoints());
+            bill.setLoyaltyGifts(String.join(", ", redemption.gifts().stream().map(LoyaltyGift::getName).toList()));
+            bill.setLoyaltyGiftIds(String.join(",", redemption.gifts().stream().map(g -> g.getId().toString()).toList()));
         }
         if (earned > 0) {
             move(account, EARN, earned, bill.getTotal(), bill, adminId,
@@ -188,11 +224,16 @@ public class LoyaltyService {
     public void reverseBill(OfflineBill bill, UUID adminId, String note, boolean neverBelowZero) {
         long earned = nz(bill.getLoyaltyPointsEarned());
         long redeemed = nz(bill.getLoyaltyPointsRedeemed());
-        if (earned == 0 && redeemed == 0) return;
+        long giftPoints = nz(bill.getLoyaltyGiftPoints());
+        if (earned == 0 && redeemed == 0 && giftPoints == 0) return;
         LoyaltyAccount account = lockAccount(bill.getCustomerPhone(), null);
         if (redeemed > 0) {
             move(account, REDEEM_REFUNDED, redeemed, bill.getLoyaltyRedeemedValue(), bill, adminId, note);
             account.setTotalRedeemed(account.getTotalRedeemed() - redeemed);
+        }
+        if (giftPoints > 0) {
+            move(account, REDEEM_REFUNDED, giftPoints, null, bill, adminId, note + " - gift returned: " + bill.getLoyaltyGifts());
+            account.setTotalRedeemed(account.getTotalRedeemed() - giftPoints);
         }
         long takeBack = neverBelowZero ? Math.min(earned, Math.max(account.getBalance(), 0)) : earned;
         if (takeBack > 0) {
@@ -204,6 +245,9 @@ public class LoyaltyService {
         bill.setLoyaltyPointsEarned(null);
         bill.setLoyaltyPointsRedeemed(null);
         bill.setLoyaltyRedeemedValue(null);
+        bill.setLoyaltyGiftPoints(null);
+        bill.setLoyaltyGifts(null);
+        bill.setLoyaltyGiftIds(null);
         bill.setLoyaltyBalanceAfter(neverBelowZero ? account.getBalance() : null);
     }
 
@@ -341,6 +385,99 @@ public class LoyaltyService {
         return account(phone);
     }
 
+    // ------------------------------------------------------------------ free gifts
+
+    @Transactional(readOnly = true)
+    public List<LoyaltyGiftResponse> gifts(boolean activeOnly) {
+        return giftRepository.findByShopIdOrderByPointsCostAscNameAsc(TenantContext.currentShopId()).stream()
+                .filter(g -> !activeOnly || Boolean.TRUE.equals(g.getActive()))
+                .map(LoyaltyService::toResponse).toList();
+    }
+
+    @Transactional
+    public LoyaltyGiftResponse saveGift(UUID id, LoyaltyGiftRequest req) {
+        LoyaltyGift g = id == null
+                ? LoyaltyGift.builder().shopId(TenantContext.currentShopId()).active(true).build()
+                : findGift(id);
+        g.setName(req.name().trim());
+        g.setPointsCost(req.pointsCost());
+        if (req.active() != null) g.setActive(req.active());
+        return toResponse(giftRepository.save(g));
+    }
+
+    @Transactional
+    public void deleteGift(UUID id) {
+        giftRepository.delete(findGift(id));   // history keeps the gift's name in the note
+    }
+
+    /** Hand over a gift at the counter without a bill. */
+    @Transactional
+    public LoyaltyAccountResponse redeemGift(UUID adminId, String rawPhone, LoyaltyGiftRedeemRequest req) {
+        String phone = BillingService.normalizePhone(rawPhone);
+        LoyaltySettings s = settings();
+        if (!isOn(s)) throw new BadRequestException("Loyalty points are switched off");
+        LoyaltyGift g = findGift(req.giftId());
+        if (!Boolean.TRUE.equals(g.getActive())) throw new BadRequestException(g.getName() + " is not available now");
+        LoyaltyAccount account = lockAccount(phone, blankToNull(req.customerName()));
+        if (account.getBalance() < Math.max(g.getPointsCost(), nz(s.getMinRedeemPoints()))) {
+            throw new BadRequestException("Customer has only " + Math.max(account.getBalance(), 0) + " points; "
+                    + g.getName() + " needs " + g.getPointsCost());
+        }
+        String note = g.getName() + (req.note() != null && !req.note().isBlank() ? " - " + req.note().trim() : "");
+        move(account, GIFT, -g.getPointsCost(), null, null, adminId, note);
+        account.setTotalRedeemed(account.getTotalRedeemed() + g.getPointsCost());
+        accountRepository.save(account);
+        log.info("Gift {} ({} points) given to {}", g.getName(), g.getPointsCost(), phone);
+        return account(phone);
+    }
+
+    private List<LoyaltyGift> resolveGifts(List<UUID> ids) {
+        if (ids == null || ids.isEmpty()) return List.of();
+        List<LoyaltyGift> out = new java.util.ArrayList<>();
+        for (UUID id : ids) {
+            LoyaltyGift g = findGift(id);
+            if (!Boolean.TRUE.equals(g.getActive())) throw new BadRequestException(g.getName() + " is not available now");
+            out.add(g);
+        }
+        return out;
+    }
+
+    private LoyaltyGift findGift(UUID id) {
+        return giftRepository.findById(id)
+                .filter(g -> TenantContext.currentShopId().equals(g.getShopId()))
+                .orElseThrow(() -> new BadRequestException("Gift not found"));
+    }
+
+    // ------------------------------------------------------------------ customer's own view (website profile)
+
+    @Transactional(readOnly = true)
+    public MyLoyaltyResponse myLoyalty(UUID userId) {
+        LoyaltySettings s = settings();
+        User user = userRepository.findById(userId).orElseThrow(() -> new BadRequestException("User not found"));
+        String phone = null;
+        try {
+            if (user.getPhone() != null && !user.getPhone().isBlank()) phone = BillingService.normalizePhone(user.getPhone());
+        } catch (BadRequestException ignored) {
+            // no usable mobile number on the profile yet
+        }
+        List<LoyaltyGiftResponse> gifts = isOn(s) ? gifts(true) : List.of();
+        if (phone == null) {
+            return new MyLoyaltyResponse(isOn(s), s.getProgramName(), null, 0, BigDecimal.ZERO.setScale(2), s.getEarnPercent(), gifts, List.of());
+        }
+        String shop = TenantContext.currentShopId();
+        LoyaltyAccount a = accountRepository.findByShopIdAndCustomerPhone(shop, phone).orElse(null);
+        List<MyLoyaltyEntry> history = a == null ? List.of() : transactionRepository
+                .findByShopIdAndCustomerPhoneOrderByCreatedAtDesc(shop, phone, PageRequest.of(0, 20)).stream()
+                .map(t -> new MyLoyaltyEntry(TimeUtil.format(t.getCreatedAt()), t.getType(), t.getPoints(),
+                        GIFT.equals(t.getType()) ? t.getNote()
+                                : t.getAmount() != null && EARN.equals(t.getType()) ? "Purchase of Rs " + t.getAmount().stripTrailingZeros().toPlainString()
+                                : t.getAmount() != null && REDEEM.equals(t.getType()) ? "Rs " + t.getAmount().stripTrailingZeros().toPlainString() + " off a bill"
+                                : null))
+                .toList();
+        long balance = a == null ? 0 : Math.max(a.getBalance(), 0);
+        return new MyLoyaltyResponse(isOn(s), s.getProgramName(), phone, balance, valueOf(balance, s), s.getEarnPercent(), gifts, history);
+    }
+
     // ------------------------------------------------------------------ helpers
 
     private LoyaltyAccount lockAccount(String phone, String name) {
@@ -372,7 +509,7 @@ public class LoyaltyService {
         long customers = accountRepository.countByShopId(shop);
         Long outstanding = accountRepository.outstandingPoints(shop);
         long pts = outstanding == null ? 0 : outstanding;
-        return new LoyaltySettingsResponse(Boolean.TRUE.equals(s.getEnabled()), s.getProgramName(), s.getEarnPercent(),
+        return new LoyaltySettingsResponse(isOn(s), s.getProgramName(), s.getEarnPercent(),
                 s.getPointsPerRupee(), nz(s.getMinRedeemPoints()),
                 !Boolean.FALSE.equals(s.getEarnOnPos()), Boolean.TRUE.equals(s.getEarnOnOnline()), Boolean.TRUE.equals(s.getEarnOnManual()),
                 BigDecimal.ONE.divide(s.getPointsPerRupee(), 4, RoundingMode.HALF_UP).stripTrailingZeros(),
@@ -382,6 +519,10 @@ public class LoyaltyService {
     private static LoyaltyAccountResponse toResponse(LoyaltyAccount a, LoyaltySettings s, List<LoyaltyTransactionResponse> tx) {
         return new LoyaltyAccountResponse(a.getCustomerPhone(), a.getCustomerName(), a.getBalance(), valueOf(a.getBalance(), s),
                 nz(a.getTotalEarned()), nz(a.getTotalRedeemed()), TimeUtil.format(a.getUpdatedAt()), tx);
+    }
+
+    private static LoyaltyGiftResponse toResponse(LoyaltyGift g) {
+        return new LoyaltyGiftResponse(g.getId(), g.getName(), g.getPointsCost(), Boolean.TRUE.equals(g.getActive()));
     }
 
     private static LoyaltyTransactionResponse toResponse(LoyaltyTransaction t) {

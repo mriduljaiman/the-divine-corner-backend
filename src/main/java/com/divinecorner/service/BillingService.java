@@ -77,7 +77,7 @@ public class BillingService {
         Map<UUID, Product> products = lockProducts(wanted.keySet());
         wanted.forEach((id, qty) -> checkCanSell(products.get(id), qty));
 
-        Priced p = price(request.items(), products, request.billDiscount(), phone, request.redeemPoints());
+        Priced p = price(request.items(), products, request.billDiscount(), phone, request.redeemPoints(), request.giftIds());
         BigDecimal total = p.total();
 
         BigDecimal paid = request.amountPaid() == null ? total : money(request.amountPaid());
@@ -159,7 +159,7 @@ public class BillingService {
 
         // undo the old bill's points before the new bill is priced (frees the points it used)
         loyaltyService.reverseBill(bill, adminId, "Bill edited", false);
-        Priced p = price(request.items(), products, request.billDiscount(), phone, request.redeemPoints());
+        Priced p = price(request.items(), products, request.billDiscount(), phone, request.redeemPoints(), request.giftIds());
         BigDecimal total = p.total();
 
         List<DuePayment> payments = duePaymentRepository.findByBillIdOrderByPaidAtAsc(billId);
@@ -229,7 +229,8 @@ public class BillingService {
     private record Priced(BigDecimal total, BigDecimal discount, List<OfflineBillItem> items, LoyaltyService.Redemption redemption) {
     }
 
-    private Priced price(List<BillItemRequest> req, Map<UUID, Product> products, BigDecimal rawDiscount, String phone, Long redeemPoints) {
+    private Priced price(List<BillItemRequest> req, Map<UUID, Product> products, BigDecimal rawDiscount, String phone, Long redeemPoints,
+                         List<UUID> giftIds) {
         BigDecimal total = BigDecimal.ZERO;
         BigDecimal mrpTotal = BigDecimal.ZERO;
         List<BigDecimal> lineTotals = new ArrayList<>();
@@ -250,7 +251,7 @@ public class BillingService {
         total = total.subtract(billDiscount);
 
         // loyalty points are spent on what is left after the bargain
-        LoyaltyService.Redemption redemption = loyaltyService.prepareRedemption(phone, redeemPoints, total);
+        LoyaltyService.Redemption redemption = loyaltyService.prepareRedemption(phone, redeemPoints, total, giftIds);
         BigDecimal pointsValue = redemption != null ? redemption.value() : BigDecimal.ZERO.setScale(2);
         total = total.subtract(pointsValue);
 
@@ -829,6 +830,12 @@ public class BillingService {
                 b.getNotes(), createdBy, Boolean.TRUE.equals(b.getVoided()), b.getVoidReason(),
                 b.getSource() != null ? b.getSource() : "POS", b.getDueDate(), writtenOff, paymentList,
                 b.getLoyaltyPointsEarned(), b.getLoyaltyPointsRedeemed(), b.getLoyaltyRedeemedValue(), b.getLoyaltyBalanceAfter(),
-                b.getPaidAtBilling(), TimeUtil.format(b.getEditedAt()), b.getEditCount() == null ? 0 : b.getEditCount());
+                b.getPaidAtBilling(), TimeUtil.format(b.getEditedAt()), b.getEditCount() == null ? 0 : b.getEditCount(),
+                b.getLoyaltyGiftPoints(), b.getLoyaltyGifts(), giftIds(b.getLoyaltyGiftIds()));
+    }
+
+    private static List<UUID> giftIds(String csv) {
+        if (csv == null || csv.isBlank()) return List.of();
+        return Arrays.stream(csv.split(",")).map(String::trim).filter(x -> !x.isEmpty()).map(UUID::fromString).toList();
     }
 }

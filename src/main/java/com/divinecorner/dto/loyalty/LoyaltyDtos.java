@@ -72,6 +72,37 @@ public final class LoyaltyDtos {
             List<LoyaltyTransactionResponse> transactions) {
     }
 
+    public record LoyaltyGiftRequest(
+            @NotNull @Size(min = 1, max = 100) String name,
+            @NotNull @Min(1) Long pointsCost,
+            Boolean active) {
+    }
+
+    public record LoyaltyGiftResponse(UUID id, String name, long pointsCost, boolean active) {
+    }
+
+    /** Give a free gift for points without making a bill. */
+    public record LoyaltyGiftRedeemRequest(
+            @NotNull UUID giftId,
+            @Size(max = 100) String customerName,
+            @Size(max = 300) String note) {
+    }
+
+    /** What a logged-in customer sees on their website profile. */
+    public record MyLoyaltyResponse(
+            boolean enabled,
+            String programName,
+            String phone,
+            long balance,
+            BigDecimal balanceValue,
+            BigDecimal earnPercent,
+            List<LoyaltyGiftResponse> gifts,
+            List<MyLoyaltyEntry> history) {
+    }
+
+    public record MyLoyaltyEntry(String date, String type, long points, String detail) {
+    }
+
     /** Admin correction: positive adds points, negative takes them away. */
     public record LoyaltyAdjustRequest(
             @NotNull Long points,

@@ -10,6 +10,7 @@ import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
 
+import java.util.List;
 import java.util.UUID;
 
 /** Loyalty points program: rules, customer balances, manual corrections. Admin only. */
@@ -43,6 +44,36 @@ public class AdminLoyaltyController {
     @GetMapping("/customers/{phone}")
     public ResponseEntity<LoyaltyAccountResponse> customer(@PathVariable String phone) {
         return ResponseEntity.ok(loyaltyService.account(phone));
+    }
+
+    // ---- free gifts
+
+    @GetMapping("/gifts")
+    public ResponseEntity<List<LoyaltyGiftResponse>> gifts(@RequestParam(defaultValue = "false") boolean activeOnly) {
+        return ResponseEntity.ok(loyaltyService.gifts(activeOnly));
+    }
+
+    @PostMapping("/gifts")
+    public ResponseEntity<LoyaltyGiftResponse> addGift(@Valid @RequestBody LoyaltyGiftRequest request) {
+        return ResponseEntity.ok(loyaltyService.saveGift(null, request));
+    }
+
+    @PutMapping("/gifts/{id}")
+    public ResponseEntity<LoyaltyGiftResponse> updateGift(@PathVariable UUID id, @Valid @RequestBody LoyaltyGiftRequest request) {
+        return ResponseEntity.ok(loyaltyService.saveGift(id, request));
+    }
+
+    @DeleteMapping("/gifts/{id}")
+    public ResponseEntity<Void> deleteGift(@PathVariable UUID id) {
+        loyaltyService.deleteGift(id);
+        return ResponseEntity.noContent().build();
+    }
+
+    /** Give a free gift for points without making a bill. */
+    @PostMapping("/customers/{phone}/gift")
+    public ResponseEntity<LoyaltyAccountResponse> giveGift(@AuthenticationPrincipal UUID adminId, @PathVariable String phone,
+                                                           @Valid @RequestBody LoyaltyGiftRedeemRequest request) {
+        return ResponseEntity.ok(loyaltyService.redeemGift(adminId, phone, request));
     }
 
     @PostMapping("/customers/{phone}/adjust")

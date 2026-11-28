@@ -102,6 +102,15 @@ public class OfflineBill {
     /** Rupees taken off the bill for the redeemed points (already inside discount/total). */
     private BigDecimal loyaltyRedeemedValue;
 
+    /** Points spent on free gifts handed over with this bill, and which gifts. */
+    private Long loyaltyGiftPoints;
+
+    @Column(length = 500)
+    private String loyaltyGifts;
+
+    @Column(length = 1000)
+    private String loyaltyGiftIds;
+
     /** Customer's balance right after this bill, printed on the receipt. */
     private Long loyaltyBalanceAfter;
 
