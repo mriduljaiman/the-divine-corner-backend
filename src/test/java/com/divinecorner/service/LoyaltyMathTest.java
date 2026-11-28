@@ -24,8 +24,11 @@ class LoyaltyMathTest {
 
     @Test
     void earnsNothingWhenSwitchedOff() {
+        // the program is off when no earning place is ticked
         LoyaltySettings off = rules("5", "1");
-        off.setEnabled(false);
+        off.setEarnOnPos(false);
+        off.setEarnOnOnline(false);
+        off.setEarnOnManual(false);
         assertEquals(0, LoyaltyService.pointsFor(new BigDecimal("500"), off));
     }
 
