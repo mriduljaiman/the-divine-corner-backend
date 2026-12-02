@@ -49,6 +49,7 @@ public class BillingService {
     private final DueReminderRepository dueReminderRepository;
     private final EntityManager entityManager;
     private final LoyaltyService loyaltyService;
+    private final OrderRepository orderRepository;
 
     /**
      * Mobile numbers typed anywhere (billing, orders, sign-up, profile, admin) must be exactly 10 digits:
@@ -751,6 +752,39 @@ public class BillingService {
         return billRepository.findByCustomerPhoneOrderByBillDateDesc(normalizePhone(rawPhone)).stream()
                 .map(b -> toResponse(b, null))
                 .toList();
+    }
+
+    /**
+     * Best known name for a mobile number, looked up on the server so it works from any device:
+     * past counter bills, then the loyalty account, then a registered customer, then an online order.
+     */
+    @Transactional(readOnly = true)
+    public CustomerNameResponse customerName(String rawPhone) {
+        String phone = normalizePhone(rawPhone);
+        String name = billRepository.findNamesByPhone(phone, PageRequest.of(0, 1)).stream().findFirst().orElse(null);
+        String source = name != null ? "BILL" : null;
+        if (name == null) {
+            try {
+                String n = loyaltyService.account(phone).customerName();
+                if (n != null && !n.isBlank()) { name = n; source = "LOYALTY"; }
+            } catch (RuntimeException ignored) { /* loyalty off or not set up */ }
+        }
+        if (name == null) {
+            name = userRepository.findFirstByPhone(phone).map(BillingService::fullName).orElse(null);
+            if (name != null) source = "CUSTOMER";
+        }
+        if (name == null) {
+            name = orderRepository.findFirstByCustomerPhoneOrderByCreatedAtDesc(phone)
+                    .map(Order::getUser).map(BillingService::fullName).orElse(null);
+            if (name != null) source = "ORDER";
+        }
+        return new CustomerNameResponse(phone, name == null ? null : name.trim(), source);
+    }
+
+    private static String fullName(User u) {
+        if (u == null) return null;
+        String n = ((u.getFirstName() == null ? "" : u.getFirstName()) + " " + (u.getLastName() == null ? "" : u.getLastName())).trim();
+        return n.isEmpty() ? null : n;
     }
 
     // ------------------------------------------------------------------ helpers

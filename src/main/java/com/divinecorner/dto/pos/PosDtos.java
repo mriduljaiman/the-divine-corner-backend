@@ -244,4 +244,8 @@ public final class PosDtos {
             List<TopProduct> topProducts,
             List<NameAmount> expenseByCategory) {
     }
+
+    /** Known name for a mobile number; name is null when nothing is on record. */
+    public record CustomerNameResponse(String phone, String name, String source) {
+    }
 }

@@ -110,6 +110,12 @@ public class AdminPosController {
         return ResponseEntity.ok(billingService.customerBills(phone));
     }
 
+    /** Name for a mobile number (from bills, loyalty, registered customers, online orders). */
+    @GetMapping("/customers/{phone}/name")
+    public ResponseEntity<CustomerNameResponse> customerName(@PathVariable String phone) {
+        return ResponseEntity.ok(billingService.customerName(phone));
+    }
+
     @PostMapping("/customers/{phone}/payments")
     public ResponseEntity<List<BillResponse>> collectFromCustomer(@AuthenticationPrincipal UUID adminId, @PathVariable String phone,
                                                                   @Valid @RequestBody RecordPaymentRequest request) {

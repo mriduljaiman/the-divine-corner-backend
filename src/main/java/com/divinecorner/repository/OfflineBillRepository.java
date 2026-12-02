@@ -24,6 +24,11 @@ public interface OfflineBillRepository extends JpaRepository<OfflineBill, UUID> 
 
     List<OfflineBill> findByCustomerPhoneOrderByBillDateDesc(String customerPhone);
 
+    /** Most recent non-blank name ever typed for this number (newest first). */
+    @Query("SELECT b.customerName FROM OfflineBill b WHERE b.customerPhone = :phone AND b.customerName IS NOT NULL " +
+            "AND TRIM(b.customerName) <> '' ORDER BY b.billDate DESC")
+    List<String> findNamesByPhone(@Param("phone") String phone, Pageable pageable);
+
     List<OfflineBill> findByVoidedFalseAndAmountDueGreaterThan(BigDecimal amount);
 
     List<OfflineBill> findByCustomerPhoneAndVoidedFalseAndAmountDueGreaterThanOrderByBillDateAsc(String customerPhone, BigDecimal amount);

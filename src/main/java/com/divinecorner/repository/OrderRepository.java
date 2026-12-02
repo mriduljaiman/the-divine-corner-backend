@@ -11,6 +11,7 @@ import org.springframework.data.repository.query.Param;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 
 public interface OrderRepository extends JpaRepository<Order, UUID> {
@@ -18,6 +19,7 @@ public interface OrderRepository extends JpaRepository<Order, UUID> {
     Page<Order> findByUserId(UUID userId, Pageable pageable);
     Page<Order> findByStatus(OrderStatus status, Pageable pageable);
     List<Order> findTop10ByOrderByCreatedAtDesc();
+    Optional<Order> findFirstByCustomerPhoneOrderByCreatedAtDesc(String customerPhone);
     long countByStatus(OrderStatus status);
     boolean existsByOrderNumber(String orderNumber);
 
