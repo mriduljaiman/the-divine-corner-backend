@@ -39,6 +39,10 @@ public interface ProductRepository extends JpaRepository<Product, UUID>,
 
     long countByActiveTrue();
 
+    /** Active products per category id (one grouped query for the menus). */
+    @Query("SELECT p.category.id, COUNT(p) FROM Product p WHERE p.active = true GROUP BY p.category.id")
+    java.util.List<Object[]> countActiveByCategory();
+
     List<Product> findByVariantGroupIdAndActiveTrueAndIdNot(String variantGroupId, UUID excludeId);
 
     Optional<Product> findBySku(String sku);

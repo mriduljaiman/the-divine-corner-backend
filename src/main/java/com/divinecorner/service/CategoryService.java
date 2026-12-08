@@ -59,9 +59,28 @@ public class CategoryService {
     public List<CategoryResponse> getAllActiveCategories() {
         log.info("Fetching all active categories from DB");
 
-        return categoryRepository.findByActiveTrue().stream()
+        List<Category> all = categoryRepository.findByActiveTrue();
+        // products per category, then add every category's count to all its parents (sub tree totals)
+        Map<UUID, Long> own = new HashMap<>();
+        for (Object[] row : productRepository.countActiveByCategory()) {
+            if (row[0] != null) own.put((UUID) row[0], ((Number) row[1]).longValue());
+        }
+        Map<UUID, Long> total = new HashMap<>();
+        for (Category c : all) {
+            long n = own.getOrDefault(c.getId(), 0L);
+            if (n == 0) continue;
+            Set<UUID> seen = new HashSet<>();
+            for (Category at = c; at != null && seen.add(at.getId()); at = at.getParent()) {
+                total.merge(at.getId(), n, Long::sum);
+            }
+        }
+        return all.stream()
                 .sorted(MENU_ORDER)
-                .map(this::mapToResponse)
+                .map(c -> {
+                    CategoryResponse r = mapToResponse(c);
+                    r.setProductCount(total.getOrDefault(c.getId(), 0L));
+                    return r;
+                })
                 .toList();
     }
 

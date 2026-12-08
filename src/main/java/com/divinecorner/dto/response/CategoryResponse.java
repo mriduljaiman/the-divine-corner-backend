@@ -21,4 +21,6 @@ public class CategoryResponse {
     private UUID parentId;
     private String parentName;
     private Integer sortOrder;
+    /** Active products in this category and all its sub categories (public list only). */
+    private Long productCount;
 }
