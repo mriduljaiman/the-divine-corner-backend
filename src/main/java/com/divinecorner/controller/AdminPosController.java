@@ -105,6 +105,19 @@ public class AdminPosController {
         return ResponseEntity.ok(billingService.dueCustomers());
     }
 
+    /** Billing customers: everyone billed at the counter, with totals. */
+    @GetMapping("/customers")
+    public ResponseEntity<List<BillingCustomerResponse>> billingCustomers() {
+        return ResponseEntity.ok(billingService.billingCustomers());
+    }
+
+    /** New-bill search: name or number containing q, from billing + registered customers. */
+    @GetMapping("/customers/search")
+    public ResponseEntity<List<CustomerSearchResult>> searchCustomers(@RequestParam("q") String q,
+                                                                      @RequestParam(value = "limit", defaultValue = "10") int limit) {
+        return ResponseEntity.ok(billingService.searchCustomers(q, limit));
+    }
+
     @GetMapping("/customers/{phone}/bills")
     public ResponseEntity<List<BillResponse>> customerBills(@PathVariable String phone) {
         return ResponseEntity.ok(billingService.customerBills(phone));

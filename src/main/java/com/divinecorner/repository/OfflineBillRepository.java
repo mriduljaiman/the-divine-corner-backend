@@ -29,6 +29,22 @@ public interface OfflineBillRepository extends JpaRepository<OfflineBill, UUID> 
             "AND TRIM(b.customerName) <> '' ORDER BY b.billDate DESC")
     List<String> findNamesByPhone(@Param("phone") String phone, Pageable pageable);
 
+    /** Billing customers: phone, bills, total billed, total due, first bill, last bill (non-voided bills). */
+    @Query("SELECT b.customerPhone, COUNT(b), COALESCE(SUM(b.total), 0), COALESCE(SUM(b.amountDue), 0), MIN(b.billDate), MAX(b.billDate) " +
+            "FROM OfflineBill b WHERE b.voided = false AND b.customerPhone IS NOT NULL GROUP BY b.customerPhone")
+    List<Object[]> billingCustomerSummary();
+
+    /** phone, name of every bill that has a name, newest first (first hit per phone = latest name). */
+    @Query("SELECT b.customerPhone, b.customerName FROM OfflineBill b WHERE b.customerPhone IS NOT NULL " +
+            "AND b.customerName IS NOT NULL AND TRIM(b.customerName) <> '' ORDER BY b.billDate DESC")
+    List<Object[]> phoneNamesNewestFirst();
+
+    /** phone, name of bills whose name or number contains q (LIKE %q%), newest first. */
+    @Query("SELECT b.customerPhone, b.customerName FROM OfflineBill b WHERE b.customerPhone IS NOT NULL " +
+            "AND (b.customerPhone LIKE CONCAT('%', :q, '%') OR LOWER(b.customerName) LIKE LOWER(CONCAT('%', :q, '%'))) " +
+            "ORDER BY b.billDate DESC")
+    List<Object[]> searchCustomers(@Param("q") String q, Pageable pageable);
+
     List<OfflineBill> findByVoidedFalseAndAmountDueGreaterThan(BigDecimal amount);
 
     List<OfflineBill> findByCustomerPhoneAndVoidedFalseAndAmountDueGreaterThanOrderByBillDateAsc(String customerPhone, BigDecimal amount);

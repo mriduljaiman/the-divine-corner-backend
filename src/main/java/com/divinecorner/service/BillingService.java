@@ -102,7 +102,7 @@ public class BillingService {
 
         OfflineBill bill = OfflineBill.builder()
                 .billNumber(generateBillNumber())
-                .billDate(LocalDateTime.now())
+                .billDate(saleTime(request.billDate()))
                 .createdBy(admin)
                 .customerName(blankToNull(request.customerName()))
                 .customerPhone(phone)
@@ -224,6 +224,9 @@ public class BillingService {
             bill.setDueDate(null);
         } else if (!Objects.equals(request.dueDate(), bill.getDueDate())) {
             bill.setDueDate(validDueDate(request.dueDate()));
+        }
+        if (request.billDate() != null && !request.billDate().equals(TimeUtil.toShopDate(bill.getBillDate()))) {
+            bill.setBillDate(saleTime(request.billDate()));
         }
         bill.setEditedAt(LocalDateTime.now());
         bill.setEditCount((bill.getEditCount() == null ? 0 : bill.getEditCount()) + 1);
@@ -551,6 +554,23 @@ public class BillingService {
                 .build();
     }
 
+    /** The customer's view of one bill, opened from the link in the WhatsApp bill message. */
+    @Transactional(readOnly = true)
+    public PublicBillResponse publicBill(UUID id) {
+        OfflineBill b = findBill(id);
+        List<PublicBillItem> items = b.getItems().stream()
+                .map(i -> new PublicBillItem(i.getProductName(), i.getQuantity(), i.getMrp(), i.getUnitPrice(), i.getSubtotal(), i.getPointsDiscount()))
+                .toList();
+        int qty = b.getItems().stream().mapToInt(OfflineBillItem::getQuantity).sum();
+        String phone = readStoredPhone(b.getCustomerPhone());
+        String masked = phone != null && phone.length() >= 4 ? "XXXXXX" + phone.substring(phone.length() - 4) : null;
+        return new PublicBillResponse(b.getId(), b.getBillNumber(), TimeUtil.format(b.getBillDate()), b.getCustomerName(), masked,
+                items, qty, b.getSubtotal(), b.getDiscount(), b.getTotal(), b.getAmountPaid(), b.getAmountDue(), b.getPaymentMethod(),
+                b.getNotes(), Boolean.TRUE.equals(b.getVoided()), b.getVoidReason(),
+                b.getLoyaltyPointsEarned(), b.getLoyaltyPointsRedeemed(), b.getLoyaltyRedeemedValue(), b.getLoyaltyBalanceAfter(),
+                b.getLoyaltyGiftPoints(), b.getLoyaltyGifts());
+    }
+
     @Transactional(readOnly = true)
     public BillResponse getBill(UUID id) {
         OfflineBill bill = findBill(id);
@@ -781,6 +801,71 @@ public class BillingService {
         return new CustomerNameResponse(phone, name == null ? null : name.trim(), source);
     }
 
+    /** Everyone billed at the counter (one row per mobile number), newest bill first. */
+    @Transactional(readOnly = true)
+    public List<BillingCustomerResponse> billingCustomers() {
+        Map<String, String> names = new HashMap<>();
+        for (Object[] r : billRepository.phoneNamesNewestFirst()) names.putIfAbsent((String) r[0], ((String) r[1]).trim());
+        Set<String> registered = new HashSet<>();
+        for (String p : userRepository.customerPhones()) {
+            String d = readStoredPhone(p);
+            if (d != null) registered.add(d);
+        }
+        List<Object[]> rows = new ArrayList<>(billRepository.billingCustomerSummary());
+        rows.sort(Comparator.comparing((Object[] r) -> (LocalDateTime) r[5], Comparator.nullsLast(Comparator.reverseOrder())));
+        List<BillingCustomerResponse> out = new ArrayList<>(rows.size());
+        for (Object[] r : rows) {
+            String phone = (String) r[0];
+            if (phone == null || phone.isBlank()) continue;
+            out.add(new BillingCustomerResponse(phone, names.get(phone), ((Number) r[1]).longValue(),
+                    money((BigDecimal) r[2]), money((BigDecimal) r[3]),
+                    TimeUtil.format((LocalDateTime) r[4]), TimeUtil.format((LocalDateTime) r[5]), registered.contains(phone)));
+        }
+        return out;
+    }
+
+    /**
+     * New-bill customer search: name or number containing q (like '%q%') among billing customers
+     * (saved bills) and registered customers. One hit per mobile number.
+     */
+    @Transactional(readOnly = true)
+    public List<CustomerSearchResult> searchCustomers(String rawQ, int limit) {
+        String q = rawQ == null ? "" : rawQ.trim();
+        if (q.length() < 2) return List.of();
+        int max = Math.max(1, Math.min(limit, 30));
+        Map<String, String[]> hits = new LinkedHashMap<>(); // phone -> {name, source}
+
+        for (Object[] r : billRepository.searchCustomers(q, PageRequest.of(0, 200))) {
+            String phone = (String) r[0];
+            String name = r[1] == null || ((String) r[1]).isBlank() ? null : ((String) r[1]).trim();
+            String[] h = hits.get(phone);
+            if (h == null) {
+                if (hits.size() >= max) continue;
+                hits.put(phone, new String[]{name, "BILLING"});
+            } else if (h[0] == null && name != null) {
+                h[0] = name;
+            }
+        }
+        for (User u : userRepository.searchCustomers(q, PageRequest.of(0, 50))) {
+            String phone = readStoredPhone(u.getPhone());
+            if (phone == null) continue;
+            String[] h = hits.get(phone);
+            if (h != null) {
+                h[1] = "BOTH";
+                if (h[0] == null) h[0] = fullName(u);
+            } else if (hits.size() < max) {
+                hits.put(phone, new String[]{fullName(u), "REGISTERED"});
+            }
+        }
+        List<CustomerSearchResult> out = new ArrayList<>(hits.size());
+        hits.forEach((phone, h) -> {
+            String name = h[0];
+            if (name == null) name = billRepository.findNamesByPhone(phone, PageRequest.of(0, 1)).stream().findFirst().orElse(null);
+            out.add(new CustomerSearchResult(phone, name == null ? null : name.trim(), h[1]));
+        });
+        return out;
+    }
+
     private static String fullName(User u) {
         if (u == null) return null;
         String n = ((u.getFirstName() == null ? "" : u.getFirstName()) + " " + (u.getLastName() == null ? "" : u.getLastName())).trim();
@@ -840,6 +925,14 @@ public class BillingService {
             throw new BadRequestException("Promise date cannot be in the past");
         }
         return d;
+    }
+
+    /** When a counter sale happened: now for today (or no date), noon of that day for a back-dated bill. */
+    private static LocalDateTime saleTime(LocalDate d) {
+        LocalDate today = TimeUtil.shopToday();
+        if (d == null || d.equals(today)) return LocalDateTime.now();
+        if (d.isAfter(today)) throw new BadRequestException("Bill date cannot be in the future");
+        return shopNoon(d);
     }
 
     /** Noon of a shop-local day, in server time (used for back-dated entries). */

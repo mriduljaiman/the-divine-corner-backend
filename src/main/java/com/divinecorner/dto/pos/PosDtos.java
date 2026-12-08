@@ -47,7 +47,9 @@ public final class PosDtos {
             /** Loyalty points the customer spends on this bill (taken off after the bargain). */
             @Min(0) Long redeemPoints,
             /** Free gifts taken for points instead of money off (one id per gift). */
-            @Size(max = 20) List<UUID> giftIds) {
+            @Size(max = 20) List<UUID> giftIds,
+            /** Date of the sale for a back-dated entry; null = now (on edit: keep the old date). Never in the future. */
+            LocalDate billDate) {
     }
 
     /** Lower the price of an existing bill after a bargain; reduces what is owed, never a payment. */
@@ -127,6 +129,40 @@ public final class PosDtos {
             String loyaltyGifts,
             List<UUID> loyaltyGiftIds,
             String loyaltyMsgSentAt) {
+    }
+
+    /** One item on the customer's own bill link (no cost price). */
+    public record PublicBillItem(String productName, Integer quantity, BigDecimal mrp, BigDecimal unitPrice,
+                                 BigDecimal subtotal, BigDecimal pointsDiscount) {
+    }
+
+    /**
+     * The bill as the customer sees it from the link sent on WhatsApp: only what the printed receipt shows.
+     * Mobile is masked; no cost price, cashier, payment history or edit details.
+     */
+    public record PublicBillResponse(
+            UUID id,
+            String billNumber,
+            String billDate,
+            String customerName,
+            String customerPhone,
+            List<PublicBillItem> items,
+            int totalQuantity,
+            BigDecimal subtotal,
+            BigDecimal discount,
+            BigDecimal total,
+            BigDecimal amountPaid,
+            BigDecimal amountDue,
+            String paymentMethod,
+            String notes,
+            boolean voided,
+            String voidReason,
+            Long loyaltyPointsEarned,
+            Long loyaltyPointsRedeemed,
+            BigDecimal loyaltyRedeemedValue,
+            Long loyaltyBalanceAfter,
+            Long loyaltyGiftPoints,
+            String loyaltyGifts) {
     }
 
     public record RecordPaymentRequest(
@@ -247,5 +283,14 @@ public final class PosDtos {
 
     /** Known name for a mobile number; name is null when nothing is on record. */
     public record CustomerNameResponse(String phone, String name, String source) {
+    }
+
+    /** Someone billed at the counter (from saved bills), with totals. */
+    public record BillingCustomerResponse(String phone, String name, long bills, BigDecimal totalBilled, BigDecimal totalDue,
+                                          String firstBill, String lastBill, boolean registered) {
+    }
+
+    /** New-bill customer search hit. source = BILLING, REGISTERED or BOTH. */
+    public record CustomerSearchResult(String phone, String name, String source) {
     }
 }
