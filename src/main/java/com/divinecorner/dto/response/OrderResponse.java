@@ -20,6 +20,7 @@ public class OrderResponse {
     private BigDecimal subtotal;
     private BigDecimal shippingCharges;
     private BigDecimal discount;
+    private String discountNote;
     private BigDecimal totalAmount;
     private String status;
     private String shippingAddress;

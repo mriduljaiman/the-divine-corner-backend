@@ -38,6 +38,7 @@ public class ProductService {
     private final ProductRepository productRepository;
     private final CategoryService categoryService;
     private final ImageUrlUtil imageUrlUtil;
+    private final DisplayService displayService;
 
     @Transactional
     @CacheEvict(value = {"products", "featuredProducts"}, allEntries = true)
@@ -93,6 +94,9 @@ public class ProductService {
                 .color(blankToNull(request.getColor()))
                 .variantGroupId(blankToNull(request.getVariantGroupId()))
                 .sizes(joinSizes(request.getSizes()))
+                .sizePrices(joinSizePrices(request.getSizePrices()))
+                .displayTemplate(blankToNull(request.getDisplayTemplate()))
+                .displayFrames(frames(request.getDisplayFrames()))
                 .active(true)
                 .build();
 
@@ -125,8 +129,47 @@ public class ProductService {
     public PageResponse<ProductResponse> getProductsByFilters(
             UUID categoryId, BigDecimal minPrice, BigDecimal maxPrice,
             String search, Pageable pageable) {
-        String term = search != null && !search.isBlank() ? search.trim() : null;
-        Page<Product> page = productRepository.findByFilters(categoryId, minPrice, maxPrice, term, pageable);
+        return getProductsByFilters(categoryId, true, minPrice, maxPrice, search, pageable);
+    }
+
+    /**
+     * Storefront search. A category also covers its sub categories (unless includeSub is false).
+     * Every word of the search must match the name, SKU, barcode, brand or the (parent) category name,
+     * so "krishna poster" finds a Krishna print in the Posters category.
+     */
+    @Transactional(readOnly = true)
+    public PageResponse<ProductResponse> getProductsByFilters(
+            UUID categoryId, boolean includeSub, BigDecimal minPrice, BigDecimal maxPrice,
+            String search, Pageable pageable) {
+        List<UUID> categoryIds = categoryId == null ? null
+                : includeSub ? categoryService.descendantIds(categoryId) : List.of(categoryId);
+        List<String> words = search == null ? List.of()
+                : Arrays.stream(search.trim().toLowerCase().split("\\s+"))
+                        .filter(w -> !w.isBlank()).limit(8).toList();
+
+        org.springframework.data.jpa.domain.Specification<Product> spec = (root, query, cb) -> {
+            List<jakarta.persistence.criteria.Predicate> all = new ArrayList<>();
+            all.add(cb.isTrue(root.get("active")));
+            var cat = root.join("category", jakarta.persistence.criteria.JoinType.LEFT);
+            if (categoryIds != null) all.add(cat.get("id").in(categoryIds));
+            if (minPrice != null) all.add(cb.greaterThanOrEqualTo(root.get("price"), minPrice));
+            if (maxPrice != null) all.add(cb.lessThanOrEqualTo(root.get("price"), maxPrice));
+            if (!words.isEmpty()) {
+                var parent = cat.join("parent", jakarta.persistence.criteria.JoinType.LEFT);
+                for (String w : words) {
+                    String like = "%" + w.replace("%", "").replace("_", "") + "%";
+                    all.add(cb.or(
+                            cb.like(cb.lower(root.get("name")), like),
+                            cb.like(cb.lower(root.get("sku")), like),
+                            cb.like(cb.lower(root.get("barcode")), like),
+                            cb.like(cb.lower(root.get("brand")), like),
+                            cb.like(cb.lower(cat.get("name")), like),
+                            cb.like(cb.lower(parent.get("name")), like)));
+                }
+            }
+            return cb.and(all.toArray(new jakarta.persistence.criteria.Predicate[0]));
+        };
+        Page<Product> page = productRepository.findAll(spec, pageable);
         return mapToPageResponse(page);
     }
 
@@ -203,6 +246,9 @@ public class ProductService {
         if (request.getColor() != null) product.setColor(blankToNull(request.getColor()));
         if (request.getVariantGroupId() != null) product.setVariantGroupId(blankToNull(request.getVariantGroupId()));
         if (request.getSizes() != null) product.setSizes(joinSizes(request.getSizes()));
+        if (request.getSizePrices() != null) product.setSizePrices(joinSizePrices(request.getSizePrices()));
+        if (request.getDisplayTemplate() != null) product.setDisplayTemplate(blankToNull(request.getDisplayTemplate()));
+        if (request.getDisplayFrames() != null) product.setDisplayFrames(frames(request.getDisplayFrames()));
 
         product = productRepository.save(product);
         return mapToResponse(product);
@@ -253,6 +299,8 @@ public class ProductService {
                                 .id(product.getCategory().getId())
                                 .name(product.getCategory().getName())
                                 .skuPrefix(product.getCategory().getSkuPrefix())
+                                .parentId(product.getCategory().getParent() != null ? product.getCategory().getParent().getId() : null)
+                                .parentName(product.getCategory().getParent() != null ? product.getCategory().getParent().getName() : null)
                                 .build() : null)
                 .images(images) // ✅ absolute URLs now
                 .sku(product.getSku())
@@ -265,6 +313,10 @@ public class ProductService {
                                 .filter(s -> !s.trim().isEmpty())
                                 .collect(Collectors.toList())
                         : List.of())
+                .sizePrices(sizePriceList(product))
+                .displayTemplate(product.getDisplayTemplate())
+                .displayFrames(product.getDisplayFrames())
+                .display(displayService.lookFor(product))
                 .variants(fetchVariants(product))
                 .rating(product.getRating())
                 .reviewCount(product.getReviewCount())
@@ -342,6 +394,38 @@ public class ProductService {
                 .distinct()
                 .collect(Collectors.joining(","));
         return joined.isEmpty() ? null : joined;
+    }
+
+    /** Size prices as a list (ArrayList so the Redis cache can read it back). */
+    static List<com.divinecorner.dto.SizePriceDto> sizePriceList(Product product) {
+        return Product.parseSizePrices(product.getSizePrices()).stream()
+                .map(sp -> new com.divinecorner.dto.SizePriceDto(sp.size(), sp.price(), sp.mrp()))
+                .collect(Collectors.toCollection(ArrayList::new));
+    }
+
+    private static String joinSizePrices(List<com.divinecorner.dto.SizePriceDto> list) {
+        if (list == null) return null;
+        List<String> parts = new ArrayList<>();
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        for (var sp : list) {
+            if (sp == null || sp.getSize() == null || sp.getSize().isBlank() || sp.getPrice() == null) continue;
+            String size = sp.getSize().trim().replace(",", " ").replace(":", " ");
+            if (!seen.add(size.toLowerCase())) continue;
+            if (sp.getPrice().signum() <= 0) throw new BadRequestException("Price for size " + size + " must be more than 0");
+            if (sp.getMrp() != null && sp.getMrp().signum() > 0 && sp.getMrp().compareTo(sp.getPrice()) < 0) {
+                throw new BadRequestException("MRP for size " + size + " can't be less than its price");
+            }
+            parts.add(size + ":" + sp.getPrice().stripTrailingZeros().toPlainString()
+                    + (sp.getMrp() != null && sp.getMrp().signum() > 0 ? ":" + sp.getMrp().stripTrailingZeros().toPlainString() : ""));
+        }
+        String joined = String.join(",", parts);
+        if (joined.length() > 1000) throw new BadRequestException("Too many size prices");
+        return joined.isEmpty() ? null : joined;
+    }
+
+    private static Integer frames(Integer n) {
+        if (n == null || n <= 0) return null;
+        return Math.min(n, 12);
     }
 
     private static void validatePrices(BigDecimal price, BigDecimal discountPrice, BigDecimal purchasingPrice) {

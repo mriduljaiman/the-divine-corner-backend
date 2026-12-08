@@ -44,6 +44,7 @@ public class OrderService {
     private final ShippingService shippingService;
     private final EntityManager entityManager;
     private final LoyaltyService loyaltyService;
+    private final DisplayService displayService;
 
     private static final DateTimeFormatter ORDER_NO_DATE = DateTimeFormatter.ofPattern("yyMMddHHmmss");
     private static final SecureRandom RANDOM = new SecureRandom();
@@ -87,18 +88,24 @@ public class OrderService {
                 throw new BadRequestException("Insufficient stock for " + product.getName()
                         + " (only " + product.getStockQuantity() + " left)");
             }
-            subtotal = subtotal.add(unitPrice(product).multiply(BigDecimal.valueOf(cartItem.getQuantity())));
+            subtotal = subtotal.add(product.unitPriceFor(cartItem.getSize()).multiply(BigDecimal.valueOf(cartItem.getQuantity())));
         }
 
-        BigDecimal shippingCharges = shippingService.calculateShippingCharges(subtotal, null);
-        BigDecimal totalAmount = subtotal.add(shippingCharges);
+        // Buy X Get Y offers (Customise Display): same rules the cart showed
+        DisplayService.OfferResult offer = displayService.applyOffers(CartService.offerLines(cart.getItems()));
+        BigDecimal discount = offer.discount().min(subtotal);
+        BigDecimal payable = subtotal.subtract(discount);
+
+        BigDecimal shippingCharges = shippingService.calculateShippingCharges(payable, null);
+        BigDecimal totalAmount = payable.add(shippingCharges);
 
         Order order = new Order();
         order.setOrderNumber(generateOrderNumber());
         order.setUser(user);
         order.setSubtotal(subtotal);
         order.setShippingCharges(shippingCharges);
-        order.setDiscount(BigDecimal.ZERO);
+        order.setDiscount(discount);
+        order.setDiscountNote(offer.labels().isEmpty() ? null : String.join(" + ", offer.labels()));
         order.setTotalAmount(totalAmount);
         order.setStatus(OrderStatus.PENDING);
         order.setShippingAddress(request.getShippingAddress().trim());
@@ -117,7 +124,7 @@ public class OrderService {
 
         for (CartItem cartItem : cart.getItems()) {
             Product product = cartItem.getProduct();
-            BigDecimal price = unitPrice(product);
+            BigDecimal price = product.unitPriceFor(cartItem.getSize());
 
             OrderItem orderItem = OrderItem.builder()
                     .order(order)
@@ -157,10 +164,6 @@ public class OrderService {
         cartService.clearCart(userId);
 
         return mapToResponse(order);
-    }
-
-    private static BigDecimal unitPrice(Product product) {
-        return product.getDiscountPrice() != null ? product.getDiscountPrice() : product.getPrice();
     }
 
     private String generateOrderNumber() {
@@ -353,6 +356,7 @@ public class OrderService {
                 .subtotal(order.getSubtotal() != null ? order.getSubtotal() : BigDecimal.ZERO)
                 .shippingCharges(order.getShippingCharges() != null ? order.getShippingCharges() : BigDecimal.ZERO)
                 .discount(order.getDiscount() != null ? order.getDiscount() : BigDecimal.ZERO)
+                .discountNote(order.getDiscountNote())
                 .totalAmount(order.getTotalAmount())
                 .status(order.getStatus().name())
                 .shippingAddress(order.getShippingAddress())

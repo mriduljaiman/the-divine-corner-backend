@@ -28,6 +28,11 @@ public class ProductResponse {
     private String color;
     private String variantGroupId;
     private List<String> sizes;
+    private List<com.divinecorner.dto.SizePriceDto> sizePrices;
+    private String displayTemplate;
+    private Integer displayFrames;
+    /** Resolved wall template (layout, colours, frames) from the category's Customise Display; null = plain photo */
+    private java.util.Map<String, Object> display;
     private List<ProductVariantResponse> variants;
     private Double rating;
     private Integer reviewCount;

@@ -14,4 +14,7 @@ public class UpdateCategoryRequest {
     private String icon;
     private String skuPrefix;
     private Boolean active;
+    /** null = keep, "" = make it a top level category, uuid = move under that category */
+    private String parentId;
+    private Integer sortOrder;
 }

@@ -27,6 +27,7 @@ public class CartService {
     private final UserRepository userRepository;
     private final ProductService productService;
     private final ShippingService shippingService;
+    private final DisplayService displayService;
 
     @Transactional(readOnly = true)
     public CartResponse getCart(UUID userId) {
@@ -144,37 +145,53 @@ public class CartService {
                 .orElseGet(() -> cartRepository.save(Cart.builder().user(user).build()));
     }
 
+    /** Offer lines for the Buy X Get Y engine (shared with OrderService). */
+    static java.util.List<DisplayService.Line> offerLines(java.util.List<CartItem> items) {
+        return items.stream()
+                .map(i -> new DisplayService.Line(i.getId(),
+                        i.getProduct().getCategory() != null ? i.getProduct().getCategory().getId() : null,
+                        i.getProduct().unitPriceFor(i.getSize()), i.getQuantity()))
+                .toList();
+    }
+
     private CartResponse mapToResponse(Cart cart) {
         BigDecimal total = cart.getItems().stream()
-                .map(item -> {
-                    BigDecimal price = item.getProduct().getDiscountPrice() != null ?
-                            item.getProduct().getDiscountPrice() : item.getProduct().getPrice();
-                    return price.multiply(BigDecimal.valueOf(item.getQuantity()));
-                })
+                .map(item -> item.getProduct().unitPriceFor(item.getSize()).multiply(BigDecimal.valueOf(item.getQuantity())))
                 .reduce(BigDecimal.ZERO, BigDecimal::add);
+
+        DisplayService.OfferResult offer = displayService.applyOffers(offerLines(cart.getItems()));
+        BigDecimal discount = offer.discount().min(total);
+        BigDecimal payable = total.subtract(discount);
 
         BigDecimal shipping = cart.getItems().isEmpty()
                 ? BigDecimal.ZERO
-                : shippingService.calculateShippingCharges(total, null);
+                : shippingService.calculateShippingCharges(payable, null);
 
         return CartResponse.builder()
                 .id(cart.getId())
-                .items(cart.getItems().stream().map(this::mapToItemResponse).toList())
+                .items(cart.getItems().stream()
+                        .map(i -> mapToItemResponse(i, offer.freeQuantity().getOrDefault(i.getId(), 0)))
+                        .toList())
                 .totalAmount(total)
+                .discount(discount)
+                .discountLabel(offer.labels().isEmpty() ? null : String.join(" + ", offer.labels()))
+                .offerHint(offer.hint())
                 .shippingCharges(shipping)
-                .grandTotal(total.add(shipping))
+                .grandTotal(payable.add(shipping))
                 .build();
     }
 
-    private CartItemResponse mapToItemResponse(CartItem item) {
-        BigDecimal price = item.getProduct().getDiscountPrice() != null ?
-                item.getProduct().getDiscountPrice() : item.getProduct().getPrice();
+    private CartItemResponse mapToItemResponse(CartItem item, int freeQuantity) {
+        BigDecimal price = item.getProduct().unitPriceFor(item.getSize());
 
         return CartItemResponse.builder()
                 .id(item.getId())
                 .product(mapToProductResponse(item.getProduct()))
                 .quantity(item.getQuantity())
                 .size(item.getSize())
+                .unitPrice(price)
+                .unitMrp(item.getProduct().mrpFor(item.getSize()))
+                .freeQuantity(freeQuantity)
                 .subtotal(price.multiply(BigDecimal.valueOf(item.getQuantity())))
                 .build();
     }
@@ -192,6 +209,12 @@ public class CartService {
                                 .filter(s -> !s.isEmpty()).toList()
                         : java.util.List.of())
                 .active(product.getActive())
+                .sizePrices(ProductService.sizePriceList(product))
+                .category(product.getCategory() != null
+                        ? com.divinecorner.dto.response.CategoryResponse.builder()
+                                .id(product.getCategory().getId()).name(product.getCategory().getName()).build()
+                        : null)
+                .display(displayService.lookFor(product))
                 .build();
     }
 }

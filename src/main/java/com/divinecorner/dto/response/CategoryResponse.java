@@ -18,4 +18,7 @@ public class CategoryResponse {
     private String icon;
     private String skuPrefix;
     private Boolean active;
+    private UUID parentId;
+    private String parentName;
+    private Integer sortOrder;
 }

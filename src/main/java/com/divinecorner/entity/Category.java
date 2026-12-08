@@ -37,6 +37,14 @@ public class Category {
     @Builder.Default
     private Boolean active = true;
 
+    /** Parent category (null = top level). Products of a sub category also show under its parent. */
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "parent_id")
+    private Category parent;
+
+    /** Lower comes first in menus and sub category chips. */
+    private Integer sortOrder;
+
     @CreationTimestamp
     private LocalDateTime createdAt;
 

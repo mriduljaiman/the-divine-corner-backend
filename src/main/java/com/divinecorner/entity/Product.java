@@ -63,6 +63,20 @@ public class Product {
 
     @Column(name = "sizes", length = 200)
     private String sizes;
+
+    /**
+     * Own price per size, e.g. "A4:69:149,A6:45:99" (size:sellingPrice[:mrp]).
+     * A size without an entry costs the normal price / discount price.
+     */
+    @Column(name = "size_prices", length = 1000)
+    private String sizePrices;
+
+    /** Key of a wall template from the category's Customise Display settings (null = plain photo). */
+    @Column(name = "display_template", length = 40)
+    private String displayTemplate;
+
+    /** How many frames the template shows (for multi-frame templates); null = template default. */
+    private Integer displayFrames;
     private Double rating = 0.0;
     private Integer reviewCount = 0;
 
@@ -80,6 +94,48 @@ public class Product {
 
     @UpdateTimestamp
     private LocalDateTime updatedAt;
+
+    /** Selling price of one piece in the given size (size price if set, else discount price / price). */
+    public BigDecimal unitPriceFor(String size) {
+        SizePrice sp = sizePriceFor(size);
+        if (sp != null) return sp.price();
+        return discountPrice != null ? discountPrice : price;
+    }
+
+    /** MRP to strike through for the given size. */
+    public BigDecimal mrpFor(String size) {
+        SizePrice sp = sizePriceFor(size);
+        if (sp != null) return sp.mrp() != null ? sp.mrp() : sp.price();
+        return price;
+    }
+
+    public SizePrice sizePriceFor(String size) {
+        if (size == null) return null;
+        for (SizePrice sp : parseSizePrices(sizePrices)) {
+            if (sp.size().equalsIgnoreCase(size.trim())) return sp;
+        }
+        return null;
+    }
+
+    public record SizePrice(String size, BigDecimal price, BigDecimal mrp) {}
+
+    /** Lenient parser: bad entries are skipped so one typo never breaks the cart. */
+    public static List<SizePrice> parseSizePrices(String raw) {
+        List<SizePrice> out = new ArrayList<>();
+        if (raw == null || raw.isBlank()) return out;
+        for (String part : raw.split(",")) {
+            String[] f = part.split(":");
+            if (f.length < 2 || f[0].isBlank()) continue;
+            try {
+                BigDecimal p = new BigDecimal(f[1].trim());
+                BigDecimal m = f.length > 2 && !f[2].isBlank() ? new BigDecimal(f[2].trim()) : null;
+                if (p.signum() > 0) out.add(new SizePrice(f[0].trim(), p, m != null && m.compareTo(p) > 0 ? m : null));
+            } catch (NumberFormatException ignored) {
+                // skip
+            }
+        }
+        return out;
+    }
 
     // ✅ Manual Builder Pattern (without Lombok @Builder)
     public static ProductBuilder builder() {
@@ -158,6 +214,21 @@ public class Product {
 
         public ProductBuilder sizes(String sizes) {
             product.sizes = sizes;
+            return this;
+        }
+
+        public ProductBuilder sizePrices(String sizePrices) {
+            product.sizePrices = sizePrices;
+            return this;
+        }
+
+        public ProductBuilder displayTemplate(String displayTemplate) {
+            product.displayTemplate = displayTemplate;
+            return this;
+        }
+
+        public ProductBuilder displayFrames(Integer displayFrames) {
+            product.displayFrames = displayFrames;
             return this;
         }
 

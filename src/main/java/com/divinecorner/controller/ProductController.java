@@ -42,10 +42,20 @@ public class ProductController {
             @RequestParam(required = false) BigDecimal minPrice,
             @RequestParam(required = false) BigDecimal maxPrice,
             @RequestParam(required = false) String search,
+            @RequestParam(defaultValue = "true") boolean includeSub,
+            @RequestParam(defaultValue = "newest") String sort,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "12") int size) {
+        Sort order = switch (sort) {
+            case "price_asc" -> Sort.by("price").ascending();
+            case "price_desc" -> Sort.by("price").descending();
+            case "name" -> Sort.by("name").ascending();
+            case "oldest" -> Sort.by("createdAt").ascending();
+            default -> Sort.by("createdAt").descending();
+        };
         return ResponseEntity.ok(productService.getProductsByFilters(
-                categoryId, minPrice, maxPrice, search, PageRequest.of(page, size)));
+                categoryId, includeSub, minPrice, maxPrice, search,
+                PageRequest.of(Math.max(0, page), Math.min(Math.max(1, size), 200), order)));
     }
 
     @GetMapping("/featured")

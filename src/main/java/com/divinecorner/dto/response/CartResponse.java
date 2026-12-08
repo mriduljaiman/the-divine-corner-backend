@@ -16,7 +16,10 @@ import java.util.UUID;
 public class CartResponse {
     private UUID id;
     private List<CartItemResponse> items;
-    private BigDecimal totalAmount;      // items subtotal
+    private BigDecimal totalAmount;      // items subtotal (before offers)
+    private BigDecimal discount;         // Buy X Get Y offers
+    private String discountLabel;        // e.g. "BUY 1 GET 1 FREE"
+    private String offerHint;            // e.g. "Add 1 more poster to get 1 FREE"
     private BigDecimal shippingCharges;
-    private BigDecimal grandTotal;       // totalAmount + shippingCharges
+    private BigDecimal grandTotal;       // totalAmount - discount + shippingCharges
 }

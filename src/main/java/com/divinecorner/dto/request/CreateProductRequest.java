@@ -34,6 +34,11 @@ public class CreateProductRequest {
     private String color;
     private String variantGroupId;
     private List<String> sizes;
+    /** Own price per size; send the full list (empty list clears it). */
+    private List<SizePriceDto> sizePrices;
+    /** Wall template key; "" clears it (shows the plain photo). */
+    private String displayTemplate;
+    private Integer displayFrames;
     private Boolean featured;
     private Integer reorderPoint;
     private Integer minStockLevel;

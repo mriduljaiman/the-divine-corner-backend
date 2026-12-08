@@ -15,4 +15,6 @@ public class CreateCategoryRequest {
     private String imageUrl;
     private String icon;
     private String skuPrefix;
+    private java.util.UUID parentId;
+    private Integer sortOrder;
 }

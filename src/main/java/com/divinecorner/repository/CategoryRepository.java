@@ -13,4 +13,5 @@ public interface CategoryRepository extends JpaRepository<Category, UUID> {
     List<Category> findByActiveTrue();
     Page<Category> findByActiveTrue(Pageable pageable);
     boolean existsByName(String name);
+    boolean existsByParentId(UUID parentId);
 }

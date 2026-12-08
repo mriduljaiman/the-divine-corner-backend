@@ -43,6 +43,10 @@ public class Order {
     @Builder.Default
     private BigDecimal discount = BigDecimal.ZERO;
 
+    /** Which offer gave the discount, e.g. "BUY 1 GET 1 FREE" */
+    @Column(length = 200)
+    private String discountNote;
+
     @Column(nullable = false)
     private BigDecimal totalAmount;
 

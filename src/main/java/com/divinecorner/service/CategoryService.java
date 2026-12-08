@@ -18,8 +18,7 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import java.util.List;
-import java.util.UUID;
+import java.util.*;
 
 @Slf4j
 @Service
@@ -44,6 +43,8 @@ public class CategoryService {
                 .imageUrl(request.getImageUrl())
                 .icon(request.getIcon())
                 .skuPrefix(request.getSkuPrefix())
+                .parent(request.getParentId() != null ? findCategoryById(request.getParentId()) : null)
+                .sortOrder(request.getSortOrder())
                 .active(true)
                 .build();
 
@@ -59,6 +60,7 @@ public class CategoryService {
         log.info("Fetching all active categories from DB");
 
         return categoryRepository.findByActiveTrue().stream()
+                .sorted(MENU_ORDER)
                 .map(this::mapToResponse)
                 .toList();
     }
@@ -97,6 +99,28 @@ public class CategoryService {
         if (request.getIcon() != null) category.setIcon(request.getIcon());
         if (request.getSkuPrefix() != null) category.setSkuPrefix(request.getSkuPrefix());
         if (request.getActive() != null) category.setActive(request.getActive());
+        if (request.getSortOrder() != null) category.setSortOrder(request.getSortOrder());
+        if (request.getParentId() != null) {
+            String raw = request.getParentId().trim();
+            if (raw.isEmpty()) {
+                category.setParent(null);
+            } else {
+                UUID parentId;
+                try {
+                    parentId = UUID.fromString(raw);
+                } catch (IllegalArgumentException e) {
+                    throw new BadRequestException("Invalid parent category");
+                }
+                Category parent = findCategoryById(parentId);
+                // A category can't sit under itself or under one of its own sub categories
+                for (Category c = parent; c != null; c = c.getParent()) {
+                    if (c.getId().equals(category.getId())) {
+                        throw new BadRequestException("A category can't be placed under itself or its own sub category");
+                    }
+                }
+                category.setParent(parent);
+            }
+        }
 
         category = categoryRepository.save(category);
         log.info("Category updated: {}", id);
@@ -110,6 +134,9 @@ public class CategoryService {
         log.info("Deleting category: {}", id);
 
         Category category = findCategoryById(id);
+        if (categoryRepository.existsByParentId(id)) {
+            throw new BadRequestException("Category has sub categories. Move or delete them first");
+        }
         if (productRepository.existsByCategoryId(id)) {
             throw new BadRequestException("Category has products. Move or delete them first, or mark the category inactive");
         }
@@ -123,8 +150,37 @@ public class CategoryService {
                 .orElseThrow(() -> new NotFoundException("Category not found"));
     }
 
+    /** The category itself plus every sub category below it (any depth). */
+    @Transactional(readOnly = true)
+    public List<UUID> descendantIds(UUID rootId) {
+        Map<UUID, List<UUID>> children = new HashMap<>();
+        for (Category c : categoryRepository.findAll()) {
+            if (c.getParent() != null) {
+                children.computeIfAbsent(c.getParent().getId(), k -> new ArrayList<>()).add(c.getId());
+            }
+        }
+        List<UUID> out = new ArrayList<>();
+        Deque<UUID> todo = new ArrayDeque<>(List.of(rootId));
+        Set<UUID> seen = new HashSet<>();
+        while (!todo.isEmpty()) {
+            UUID id = todo.poll();
+            if (!seen.add(id)) continue;
+            out.add(id);
+            todo.addAll(children.getOrDefault(id, List.of()));
+        }
+        return out;
+    }
+
+    static final Comparator<Category> MENU_ORDER = Comparator
+            .comparing((Category c) -> c.getSortOrder() == null ? Integer.MAX_VALUE : c.getSortOrder())
+            .thenComparing(c -> c.getName().toLowerCase());
+
     private CategoryResponse mapToResponse(Category category) {
+        Category parent = category.getParent();
         return CategoryResponse.builder()
+                .parentId(parent != null ? parent.getId() : null)
+                .parentName(parent != null ? parent.getName() : null)
+                .sortOrder(category.getSortOrder())
                 .id(category.getId())
                 .name(category.getName())
                 .description(category.getDescription())

@@ -16,5 +16,8 @@ public class CartItemResponse {
     private ProductResponse product;
     private Integer quantity;
     private String size;
+    private BigDecimal unitPrice;      // price of one piece in the chosen size
+    private BigDecimal unitMrp;        // MRP of one piece in the chosen size
+    private Integer freeQuantity;      // pieces of this line made free by an offer
     private BigDecimal subtotal;
 }

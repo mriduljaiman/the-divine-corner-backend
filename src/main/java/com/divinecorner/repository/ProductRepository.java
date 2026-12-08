@@ -12,7 +12,8 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
-public interface ProductRepository extends JpaRepository<Product, UUID> {
+public interface ProductRepository extends JpaRepository<Product, UUID>,
+        org.springframework.data.jpa.repository.JpaSpecificationExecutor<Product> {
     Page<Product> findByActiveTrue(Pageable pageable);
     Page<Product> findByCategory(Category category, Pageable pageable);
     Page<Product> findByCategoryAndActiveTrue(Category category, Pageable pageable);
