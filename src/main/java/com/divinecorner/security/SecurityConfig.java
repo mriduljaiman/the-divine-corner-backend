@@ -50,6 +50,10 @@ public class SecurityConfig {
                         .requestMatchers("/auth/**", "/products/**", "/categories/**").permitAll()
                         .requestMatchers(HttpMethod.GET, "/reviews/product/**", "/questions/product/**").permitAll()
                         .requestMatchers(HttpMethod.GET, "/public/bills/*").permitAll()
+                        // the signed token in the path is the permission
+                        .requestMatchers(HttpMethod.GET, "/public/files/*").permitAll()
+                        // originals live inside the public uploads folder on disk; never serve them from there
+                        .requestMatchers("/uploads/customer-files/**").denyAll()
                         .requestMatchers("/actuator/health", "/error").permitAll()
                         .requestMatchers("/admin/**").hasRole("ADMIN")
                         .anyRequest().authenticated()
