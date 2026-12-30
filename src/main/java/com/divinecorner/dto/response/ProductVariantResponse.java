@@ -19,4 +19,8 @@ public class ProductVariantResponse {
     private BigDecimal price;
     private BigDecimal discountPrice;
     private Integer stockQuantity;
+    /** Wall look of this variant (poster store), so the picker can draw it; null = plain photo. */
+    private java.util.Map<String, Object> display;
+    private java.util.List<String> frameImages;
+    private Boolean madeToOrder;
 }

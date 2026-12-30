@@ -84,7 +84,12 @@ public class OrderService {
                 throw new BadRequestException(product.getName() + " is no longer available. Please remove it from your cart");
             }
             int totalForProduct = requestedQty.merge(product.getId(), cartItem.getQuantity(), Integer::sum);
-            if (product.getStockQuantity() < totalForProduct) {
+            Integer limit = displayService.madeToOrderLimit(product);   // printed on demand: no stock, max per order
+            if (limit != null) {
+                if (cartItem.getQuantity() > limit) {   // per line, same rule as the cart
+                    throw new BadRequestException("You can order up to " + limit + " pieces of " + product.getName());
+                }
+            } else if (product.getStockQuantity() < totalForProduct) {
                 throw new BadRequestException("Insufficient stock for " + product.getName()
                         + " (only " + product.getStockQuantity() + " left)");
             }
@@ -139,6 +144,8 @@ public class OrderService {
 
             order.getItems().add(orderItem);
             orderItemRepository.save(orderItem);
+
+            if (!displayService.tracksStock(product)) continue;   // made to order: nothing to take out of stock
 
             int newBalance = product.getStockQuantity() - cartItem.getQuantity();
             product.setStockQuantity(newBalance);
@@ -287,6 +294,7 @@ public class OrderService {
 
         for (OrderItem item : order.getItems()) {
             Product product = item.getProduct();
+            if (product == null || !displayService.tracksStock(product)) continue;   // made to order: never taken out
             int newBalance = product.getStockQuantity() + item.getQuantity();
             product.setStockQuantity(newBalance);
             productRepository.save(product);
@@ -318,7 +326,7 @@ public class OrderService {
         BigDecimal monthlyRevenue = orderRepository.calculateRevenueByDateRange(startOfMonth, endOfMonth);
 
         Long totalProducts = productRepository.countByActiveTrue();
-        Long lowStockProducts = (long) productRepository.findLowStockProducts().size();
+        Long lowStockProducts = productRepository.findLowStockProducts().stream().filter(displayService::tracksStock).count();
         Long totalUsers = userRepository.countByRole(UserRole.USER);
 
         List<RecentOrderResponse> recentOrders = orderRepository.findTop10ByOrderByCreatedAtDesc()

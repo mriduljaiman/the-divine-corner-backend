@@ -77,6 +77,15 @@ public class Product {
 
     /** How many frames the template shows (for multi-frame templates); null = template default. */
     private Integer displayFrames;
+
+    /** Own photo for frame 2, 3 ... of a multi-frame wall template (frame 1 uses the first product photo). */
+    @ElementCollection(fetch = FetchType.EAGER)
+    @CollectionTable(name = "product_frame_images", joinColumns = @JoinColumn(name = "product_id"))
+    @Column(name = "image_url", length = 1000)
+    @OrderColumn(name = "frame_order")
+    @org.hibernate.annotations.Fetch(org.hibernate.annotations.FetchMode.SELECT)
+    @org.hibernate.annotations.BatchSize(size = 50)
+    private List<String> frameImages = new ArrayList<>();
     private Double rating = 0.0;
     private Integer reviewCount = 0;
 
@@ -232,6 +241,11 @@ public class Product {
             return this;
         }
 
+        public ProductBuilder frameImages(List<String> frameImages) {
+            if (frameImages != null) product.frameImages = new ArrayList<>(frameImages);
+            return this;
+        }
+
         public ProductBuilder reorderPoint(Integer reorderPoint) {
             product.reorderPoint = reorderPoint;
             return this;
@@ -269,6 +283,7 @@ public class Product {
             if (product.active == null) product.active = true;
             if (product.featured == null) product.featured = false;
             if (product.images == null) product.images = new ArrayList<>();
+            if (product.frameImages == null) product.frameImages = new ArrayList<>();
             if (product.reorderPoint == null) product.reorderPoint = 10;
             if (product.minStockLevel == null) product.minStockLevel = 5;
 

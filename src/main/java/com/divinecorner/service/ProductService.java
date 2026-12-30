@@ -97,6 +97,7 @@ public class ProductService {
                 .sizePrices(joinSizePrices(request.getSizePrices()))
                 .displayTemplate(blankToNull(request.getDisplayTemplate()))
                 .displayFrames(frames(request.getDisplayFrames()))
+                .frameImages(cleanImages(request.getFrameImages()))
                 .active(true)
                 .build();
 
@@ -249,6 +250,10 @@ public class ProductService {
         if (request.getSizePrices() != null) product.setSizePrices(joinSizePrices(request.getSizePrices()));
         if (request.getDisplayTemplate() != null) product.setDisplayTemplate(blankToNull(request.getDisplayTemplate()));
         if (request.getDisplayFrames() != null) product.setDisplayFrames(frames(request.getDisplayFrames()));
+        if (request.getFrameImages() != null) {
+            product.getFrameImages().clear();
+            product.getFrameImages().addAll(cleanImages(request.getFrameImages()));
+        }
 
         product = productRepository.save(product);
         return mapToResponse(product);
@@ -270,6 +275,13 @@ public class ProductService {
                 .orElseThrow(() -> new NotFoundException("Product not found"));
     }
 
+    /** Photo URLs without blanks, at most 12 (frames are capped at 12). */
+    private static List<String> cleanImages(List<String> list) {
+        if (list == null) return new ArrayList<>();
+        return list.stream().filter(s -> s != null && !s.isBlank()).map(String::trim).limit(12)
+                .collect(Collectors.toCollection(ArrayList::new));
+    }
+
     private ProductResponse mapToResponse(Product product) {
         return mapToResponse(product, isCurrentUserAdmin());
     }
@@ -284,7 +296,8 @@ public class ProductService {
 
         List<String> images = imageUrlUtil.toAbsoluteUrls(product.getImages());
 
-        boolean lowStock = product.getStockQuantity() <= product.getReorderPoint();
+        Integer maxOrderQty = displayService.madeToOrderLimit(product);
+        boolean lowStock = maxOrderQty == null && product.getStockQuantity() <= product.getReorderPoint();
 
         return ProductResponse.builder()
                 .id(product.getId())
@@ -317,6 +330,9 @@ public class ProductService {
                 .displayTemplate(product.getDisplayTemplate())
                 .displayFrames(product.getDisplayFrames())
                 .display(displayService.lookFor(product))
+                .frameImages(imageUrlUtil.toAbsoluteUrls(product.getFrameImages()))
+                .madeToOrder(maxOrderQty != null)
+                .maxOrderQty(maxOrderQty)
                 .variants(fetchVariants(product))
                 .rating(product.getRating())
                 .reviewCount(product.getReviewCount())
@@ -341,6 +357,9 @@ public class ProductService {
                         .price(p.getPrice())
                         .discountPrice(p.getDiscountPrice())
                         .stockQuantity(p.getStockQuantity())
+                        .display(displayService.lookFor(p))
+                        .frameImages(imageUrlUtil.toAbsoluteUrls(p.getFrameImages()))
+                        .madeToOrder(displayService.madeToOrderLimit(p) != null)
                         .build())
                 .toList();
     }
@@ -468,6 +487,7 @@ public class ProductService {
         return productRepository.findAll().stream()
                 .filter(p -> Boolean.TRUE.equals(p.getActive()))
                 .filter(p -> p.getStockQuantity() <= p.getReorderPoint())
+                .filter(displayService::tracksStock)   // made-to-order prints are never "low"
                 .map(this::mapToResponse)
                 .toList();
     }

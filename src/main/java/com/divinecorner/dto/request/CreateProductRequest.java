@@ -39,6 +39,8 @@ public class CreateProductRequest {
     /** Wall template key; "" clears it (shows the plain photo). */
     private String displayTemplate;
     private Integer displayFrames;
+    /** Photos for frame 2, 3 ... of a multi-frame template; send the full list (empty list clears it). */
+    private List<String> frameImages;
     private Boolean featured;
     private Integer reorderPoint;
     private Integer minStockLevel;

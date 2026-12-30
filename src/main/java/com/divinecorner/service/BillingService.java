@@ -50,6 +50,7 @@ public class BillingService {
     private final EntityManager entityManager;
     private final LoyaltyService loyaltyService;
     private final OrderRepository orderRepository;
+    private final DisplayService displayService;
 
     /**
      * Mobile numbers typed anywhere (billing, orders, sign-up, profile, admin) must be exactly 10 digits:
@@ -325,10 +326,11 @@ public class BillingService {
         return products;
     }
 
-    private static void checkCanSell(Product product, int qty) {
+    private void checkCanSell(Product product, int qty) {
         if (!Boolean.TRUE.equals(product.getActive())) {
             throw new BadRequestException(product.getName() + " is no longer active");
         }
+        if (!displayService.tracksStock(product)) return;   // printed on demand
         if (product.getStockQuantity() < qty) {
             throw new BadRequestException("Only " + product.getStockQuantity() + " in stock for " + product.getName());
         }
@@ -336,6 +338,7 @@ public class BillingService {
 
     /** Take {@code qty} out of stock (negative = put back) and write the stock ledger row. */
     private void moveStock(Product product, int qty, OfflineBillItem line, OfflineBill bill, User admin, String remark) {
+        if (!displayService.tracksStock(product)) return;   // made to order: no stock to move
         int newBalance = product.getStockQuantity() - qty;
         product.setStockQuantity(newBalance);
         BigDecimal unit = line != null ? line.getUnitPrice() : null;
@@ -632,7 +635,7 @@ public class BillingService {
         boolean restock = !"MANUAL".equals(bill.getSource());
         for (OfflineBillItem item : bill.getItems()) {
             Product product = item.getProduct();
-            if (!restock || product == null) continue;
+            if (!restock || product == null || !displayService.tracksStock(product)) continue;
             int newBalance = product.getStockQuantity() + item.getQuantity();
             product.setStockQuantity(newBalance);
             stockMovementRepository.save(StockMovement.builder()

@@ -15,6 +15,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import java.math.BigDecimal;
+import java.util.List;
 import java.util.UUID;
 
 @Slf4j
@@ -47,9 +48,7 @@ public class CartService {
 
         String size = normalizeSize(product, request.getSize());
 
-        if (product.getStockQuantity() < request.getQuantity()) {
-            throw new BadRequestException("Insufficient stock");
-        }
+        displayService.checkCanOrder(product, request.getQuantity());
 
         CartItem existingItem = (size == null
                 ? cartItemRepository.findByCartAndProductAndSizeIsNull(cart, product)
@@ -57,9 +56,7 @@ public class CartService {
 
         if (existingItem != null) {
             int newQuantity = existingItem.getQuantity() + request.getQuantity();
-            if (product.getStockQuantity() < newQuantity) {
-                throw new BadRequestException("Insufficient stock");
-            }
+            displayService.checkCanOrder(product, newQuantity);
             existingItem.setQuantity(newQuantity);
             cartItemRepository.save(existingItem);
         } else {
@@ -86,9 +83,7 @@ public class CartService {
             throw new BadRequestException("Cart item does not belong to user");
         }
 
-        if (item.getProduct().getStockQuantity() < request.getQuantity()) {
-            throw new BadRequestException("Insufficient stock");
-        }
+        displayService.checkCanOrder(item.getProduct(), request.getQuantity());
 
         item.setQuantity(request.getQuantity());
         cartItemRepository.save(item);
@@ -215,6 +210,9 @@ public class CartService {
                                 .id(product.getCategory().getId()).name(product.getCategory().getName()).build()
                         : null)
                 .display(displayService.lookFor(product))
+                .frameImages(product.getFrameImages() != null ? List.copyOf(product.getFrameImages()) : List.of())
+                .maxOrderQty(displayService.madeToOrderLimit(product))
+                .madeToOrder(displayService.madeToOrderLimit(product) != null)
                 .build();
     }
 }

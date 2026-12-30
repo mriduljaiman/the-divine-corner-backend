@@ -101,6 +101,47 @@ public class DisplayService {
         return null;
     }
 
+    // ------------------------------------------------------------------ stock
+
+    /** Most pieces of one product in one order when its store makes prints on demand. */
+    public static final int DEFAULT_MAX_PER_ORDER = 30;
+
+    /**
+     * Made-to-order products (stock not tracked in their store's settings, the default for a poster store):
+     * the most pieces allowed per order. Null = normal product, stock is counted.
+     */
+    public Integer madeToOrderLimit(Product product) {
+        if (product == null || product.getCategory() == null) return null;
+        Optional<Active> owner = forCategory(product.getCategory().getId());
+        if (owner.isEmpty()) return null;
+        JsonNode stock = owner.get().config().path("stock");
+        // not set yet: poster stores print on demand, every other store keeps counting stock
+        boolean posterStore = owner.get().categoryName() != null && owner.get().categoryName().toLowerCase().contains("poster");
+        if (stock.path("track").asBoolean(!posterStore)) return null;
+        int max = stock.path("maxPerOrder").asInt(DEFAULT_MAX_PER_ORDER);
+        return Math.max(1, Math.min(1000, max));
+    }
+
+    /** Stock (or, for made-to-order products, the per-order limit) allows this many pieces. */
+    public void checkCanOrder(Product product, int quantity) {
+        Integer limit = madeToOrderLimit(product);
+        if (limit != null) {
+            if (quantity > limit) {
+                throw new BadRequestException("You can order up to " + limit + " pieces of " + product.getName());
+            }
+            return;
+        }
+        Integer stock = product.getStockQuantity();
+        if (stock == null || stock < quantity) {
+            throw new BadRequestException("Insufficient stock for " + product.getName());
+        }
+    }
+
+    /** Whether stock is counted (and moved) for this product. */
+    public boolean tracksStock(Product product) {
+        return madeToOrderLimit(product) == null;
+    }
+
     // ------------------------------------------------------------------ offers
 
     /** One cart / order line as the offer engine sees it. */

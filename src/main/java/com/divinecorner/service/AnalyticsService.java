@@ -32,6 +32,7 @@ public class AnalyticsService {
     private final StockMovementRepository stockMovementRepository;
     private final UserRepository userRepository;
     private final ProductRepository productRepository;
+    private final DisplayService displayService;
 
     @Transactional(readOnly = true)
     public AnalyticsResponse summary() {
@@ -55,7 +56,7 @@ public class AnalyticsService {
                 userRepository.countByRole(UserRole.USER),
                 userRepository.countByRoleAndCreatedAtGreaterThanEqual(UserRole.USER, TimeUtil.startOfShopDay(monthStart)),
                 orderRepository.countByStatus(OrderStatus.PENDING) + orderRepository.countByStatus(OrderStatus.CONFIRMED),
-                productRepository.findLowStockProducts().size(),
+                (int) productRepository.findLowStockProducts().stream().filter(displayService::tracksStock).count(),
                 productRepository.countByActiveTrue(),
                 topProducts(monthStart, today),
                 expenseByCategory);

@@ -31,6 +31,11 @@ public class ProductResponse {
     private List<com.divinecorner.dto.SizePriceDto> sizePrices;
     private String displayTemplate;
     private Integer displayFrames;
+    /** Photos for frame 2, 3 ... (frame 1 = images[0]). */
+    private List<String> frameImages;
+    /** Printed on demand: stock is not counted, up to maxOrderQty pieces per order. */
+    private Boolean madeToOrder;
+    private Integer maxOrderQty;
     /** Resolved wall template (layout, colours, frames) from the category's Customise Display; null = plain photo */
     private java.util.Map<String, Object> display;
     private List<ProductVariantResponse> variants;
