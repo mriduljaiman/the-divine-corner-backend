@@ -123,6 +123,24 @@ public class AdminPosController {
         return ResponseEntity.ok(billingService.customerBills(phone));
     }
 
+    /** Customers whose money (advance) the shop is holding. */
+    @GetMapping("/advances")
+    public ResponseEntity<List<AdvanceBalanceResponse>> advances() {
+        return ResponseEntity.ok(billingService.advanceCustomers());
+    }
+
+    @GetMapping("/customers/{phone}/advance")
+    public ResponseEntity<AdvanceBalanceResponse> advance(@PathVariable String phone) {
+        return ResponseEntity.ok(billingService.advanceBalance(phone));
+    }
+
+    /** Take an advance, or hand it back. */
+    @PostMapping("/customers/{phone}/advance")
+    public ResponseEntity<AdvanceBalanceResponse> changeAdvance(@AuthenticationPrincipal UUID adminId, @PathVariable String phone,
+                                                                @Valid @RequestBody AdvanceRequest request) {
+        return ResponseEntity.ok(billingService.changeAdvance(adminId, phone, request));
+    }
+
     /** Name for a mobile number (from bills, loyalty, registered customers, online orders). */
     @GetMapping("/customers/{phone}/name")
     public ResponseEntity<CustomerNameResponse> customerName(@PathVariable String phone) {

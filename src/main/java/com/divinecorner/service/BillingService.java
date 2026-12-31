@@ -38,6 +38,8 @@ public class BillingService {
 
     private static final Pattern INDIAN_MOBILE = Pattern.compile("^[6-9]\\d{9}$");
     private static final Set<String> PAYMENT_METHODS = Set.of("CASH", "UPI", "CARD", "MIXED", "DUE");
+    /** Payment method of the part of a bill settled from the customer's advance (no new cash). */
+    private static final String ADVANCE = "ADVANCE";
     private static final DateTimeFormatter BILL_NO_DATE = DateTimeFormatter.ofPattern("yyMMdd");
     private static final SecureRandom RANDOM = new SecureRandom();
 
@@ -51,6 +53,7 @@ public class BillingService {
     private final LoyaltyService loyaltyService;
     private final OrderRepository orderRepository;
     private final DisplayService displayService;
+    private final AdvanceService advanceService;
 
     /**
      * Mobile numbers typed anywhere (billing, orders, sign-up, profile, admin) must be exactly 10 digits:
@@ -95,11 +98,29 @@ public class BillingService {
         Priced p = price(request.items(), products, request.billDiscount(), phone, request.redeemPoints(), request.giftIds());
         BigDecimal total = p.total();
 
-        BigDecimal paid = request.amountPaid() == null ? total : money(request.amountPaid());
+        // money handed over now (cash) + the customer's advance = paid on this bill
+        BigDecimal fromAdvance = money(request.useAdvance());
+        if (fromAdvance.compareTo(total) > 0) {
+            throw new BadRequestException("Advance used cannot be more than the bill total (₹" + total + ")");
+        }
+        BigDecimal cash = request.amountPaid() == null ? total.subtract(fromAdvance) : money(request.amountPaid());
+        BigDecimal paid = cash.add(fromAdvance);
         if (paid.compareTo(total) > 0) {
             throw new BadRequestException("Paid amount cannot be more than the bill total (₹" + total + ")");
         }
         BigDecimal due = total.subtract(paid);
+
+        // anything on top of a fully paid bill goes to older dues or is kept as advance
+        BigDecimal extra = money(request.extraAmount());
+        boolean extraToOldDue = "OLD_DUE".equals(request.extraTo());
+        if (extra.signum() > 0) {
+            if (due.signum() > 0) {
+                throw new BadRequestException("Extra amount is only possible when this bill is fully paid");
+            }
+            if (!extraToOldDue && !"ADVANCE".equals(request.extraTo())) {
+                throw new BadRequestException("Choose where the extra ₹" + extra + " goes: advance or old due");
+            }
+        }
 
         OfflineBill bill = OfflineBill.builder()
                 .billNumber(generateBillNumber())
@@ -112,9 +133,10 @@ public class BillingService {
                 .tax(BigDecimal.ZERO)
                 .total(total)
                 .amountPaid(paid)
-                .paidAtBilling(paid)
+                .paidAtBilling(cash)
+                .advanceUsed(fromAdvance.signum() > 0 ? fromAdvance : null)
                 .amountDue(due)
-                .paymentMethod(billMethod(request.paymentMethod(), total, paid))
+                .paymentMethod(billMethod(request.paymentMethod(), total, cash, fromAdvance))
                 .notes(blankToNull(request.notes()))
                 .voided(false)
                 .source("POS")
@@ -129,11 +151,43 @@ public class BillingService {
                 moveStock(item.getProduct(), item.getQuantity(), item, bill, admin, "Counter bill ");
             }
         }
+        if (fromAdvance.signum() > 0) {
+            advanceService.use(bill, fromAdvance, bill.getBillDate(), adminId);
+            duePaymentRepository.save(DuePayment.builder()
+                    .bill(bill).amount(fromAdvance).paymentMethod(ADVANCE).paidAt(bill.getBillDate()).receivedBy(admin).build());
+        }
+        if (extra.signum() > 0) {
+            String method = normalizeMethod(request.paymentMethod());
+            BigDecimal left = extraToOldDue ? payOldDues(bill, extra, method, adminId) : extra;
+            if (left.compareTo(extra) < 0) bill.setOldDuePaid(extra.subtract(left));
+            if (left.signum() > 0) {
+                advanceService.receive(phone, bill.getCustomerName(), left, method, bill, null, bill.getBillDate(), adminId);
+                bill.setAdvanceAdded(left);
+            }
+        }
         loyaltyService.recordBill(bill, p.redemption(), adminId);
         bill = billRepository.save(bill);
-        log.info("Bill {} created: total={}, paid={}, due={}, points -{} +{}", bill.getBillNumber(), total, paid, due,
-                bill.getLoyaltyPointsRedeemed(), bill.getLoyaltyPointsEarned());
-        return toResponse(bill, List.of());
+        log.info("Bill {} created: total={}, paid={}, due={}, points -{} +{}, advance -{} +{}, old due paid={}", bill.getBillNumber(), total, paid, due,
+                bill.getLoyaltyPointsRedeemed(), bill.getLoyaltyPointsEarned(), fromAdvance, bill.getAdvanceAdded(), bill.getOldDuePaid());
+        return toResponse(bill, duePaymentRepository.findByBillIdOrderByPaidAtAsc(bill.getId()));
+    }
+
+    /** Extra money given with {@code source} settles the customer's older dues, oldest first. Returns what is left over. */
+    private BigDecimal payOldDues(OfflineBill source, BigDecimal amount, String method, UUID adminId) {
+        LocalDate day = TimeUtil.toShopDate(source.getBillDate());
+        BigDecimal remaining = amount;
+        for (OfflineBill old : billRepository.findByCustomerPhoneAndVoidedFalseAndAmountDueGreaterThanOrderByBillDateAsc(
+                source.getCustomerPhone(), BigDecimal.ZERO)) {
+            if (remaining.signum() <= 0) break;
+            entityManager.refresh(old, LockModeType.PESSIMISTIC_WRITE);
+            BigDecimal part = remaining.min(old.getAmountDue());
+            if (part.signum() <= 0 || Boolean.TRUE.equals(old.getVoided())) continue;
+            LocalDate oldDay = TimeUtil.toShopDate(old.getBillDate());
+            applyPayment(old, part, new RecordPaymentRequest(part, method, "Extra given with bill " + source.getBillNumber(),
+                    oldDay.isAfter(day) ? oldDay : day, false), adminId, true);
+            remaining = remaining.subtract(part);
+        }
+        return remaining;
     }
 
     /**
@@ -151,6 +205,9 @@ public class BillingService {
         entityManager.refresh(bill, LockModeType.PESSIMISTIC_WRITE);
         if (Boolean.TRUE.equals(bill.getVoided())) {
             throw new BadRequestException("A void bill cannot be edited");
+        }
+        if (money(request.useAdvance()).signum() > 0 || money(request.extraAmount()).signum() > 0) {
+            throw new BadRequestException("Advance can't be changed while editing a bill — use the customer's khata");
         }
         String phone = normalizePhone(request.customerPhone());
         String oldPhone = bill.getCustomerPhone();
@@ -180,6 +237,7 @@ public class BillingService {
         List<DuePayment> payments = duePaymentRepository.findByBillIdOrderByPaidAtAsc(billId);
         BigDecimal later = BigDecimal.ZERO;
         BigDecimal writtenOff = BigDecimal.ZERO;
+        BigDecimal fromAdvance = advancePaid(payments);
         for (DuePayment dp : payments) {
             if ("WRITE_OFF".equals(dp.getPaymentMethod())) writtenOff = writtenOff.add(dp.getAmount());
             else later = later.add(dp.getAmount());
@@ -219,7 +277,7 @@ public class BillingService {
         bill.setPaidAtBilling(atBilling);
         bill.setAmountPaid(atBilling.add(later));
         bill.setAmountDue(due);
-        bill.setPaymentMethod(billMethod(request.paymentMethod(), total, atBilling.add(later)));
+        bill.setPaymentMethod(billMethod(request.paymentMethod(), total, atBilling.add(later).subtract(fromAdvance), fromAdvance));
         bill.setNotes(blankToNull(request.notes()));
         if (due.signum() <= 0) {
             bill.setDueDate(null);
@@ -233,6 +291,7 @@ public class BillingService {
         bill.setEditCount((bill.getEditCount() == null ? 0 : bill.getEditCount()) + 1);
         bill = billRepository.save(bill);
 
+        if (!oldPhone.equals(phone)) advanceService.moveBill(bill, oldPhone, phone);
         loyaltyService.recordBill(bill, p.redemption(), adminId);
         loyaltyService.keepNonNegative(oldPhone, adminId, bill);
         if (!oldPhone.equals(phone)) loyaltyService.keepNonNegative(phone, adminId, bill);
@@ -357,14 +416,14 @@ public class BillingService {
                 .build());
     }
 
-    private static String billMethod(String requested, BigDecimal total, BigDecimal paid) {
+    private static String billMethod(String requested, BigDecimal total, BigDecimal paid, BigDecimal fromAdvance) {
         String method = requested == null || requested.isBlank() ? "CASH" : requested.trim().toUpperCase();
-        if ("POINTS".equals(method) || "DUE".equals(method)) method = "CASH";   // re-derived below
+        if ("POINTS".equals(method) || "DUE".equals(method) || ADVANCE.equals(method)) method = "CASH";   // re-derived below
         if (!PAYMENT_METHODS.contains(method)) {
             throw new BadRequestException("Invalid payment method");
         }
         if (total.signum() == 0) return "POINTS";   // fully paid with loyalty points
-        if (paid.signum() == 0) return "DUE";
+        if (paid.signum() == 0) return fromAdvance.signum() > 0 ? ADVANCE : "DUE";
         return method;
     }
 
@@ -571,7 +630,7 @@ public class BillingService {
                 items, qty, b.getSubtotal(), b.getDiscount(), b.getTotal(), b.getAmountPaid(), b.getAmountDue(), b.getPaymentMethod(),
                 b.getNotes(), Boolean.TRUE.equals(b.getVoided()), b.getVoidReason(),
                 b.getLoyaltyPointsEarned(), b.getLoyaltyPointsRedeemed(), b.getLoyaltyRedeemedValue(), b.getLoyaltyBalanceAfter(),
-                b.getLoyaltyGiftPoints(), b.getLoyaltyGifts());
+                b.getLoyaltyGiftPoints(), b.getLoyaltyGifts(), b.getAdvanceUsed(), b.getAdvanceAdded(), b.getOldDuePaid());
     }
 
     @Transactional(readOnly = true)
@@ -587,11 +646,14 @@ public class BillingService {
         if (Boolean.TRUE.equals(bill.getVoided())) {
             throw new BadRequestException("Bill is void");
         }
+        if (ADVANCE.equals(request.paymentMethod()) && !Boolean.TRUE.equals(request.writeOff())) {
+            advanceService.use(bill, money(request.amount()), LocalDateTime.now(), adminId);
+        }
         applyPayment(bill, money(request.amount()), request, adminId, true);
         return toResponse(bill, duePaymentRepository.findByBillIdOrderByPaidAtAsc(billId));
     }
 
-    /** Collect a payment from a customer and settle their oldest dues first (FIFO). */
+    /** Collect a payment from a customer and settle their oldest dues first (FIFO). Method ADVANCE spends their advance. */
     @Transactional
     public List<BillResponse> collectFromCustomer(UUID adminId, String rawPhone, RecordPaymentRequest request) {
         String phone = normalizePhone(rawPhone);
@@ -604,12 +666,14 @@ public class BillingService {
         if (remaining.compareTo(totalDue) > 0) {
             throw new BadRequestException("Amount is more than the total due (₹" + totalDue + ")");
         }
+        boolean fromAdvance = ADVANCE.equals(request.paymentMethod()) && !Boolean.TRUE.equals(request.writeOff());
         List<BillResponse> touched = new ArrayList<>();
         for (OfflineBill bill : open) {
             if (remaining.signum() <= 0) break;
             entityManager.refresh(bill, LockModeType.PESSIMISTIC_WRITE);
             BigDecimal part = remaining.min(bill.getAmountDue());
             if (part.signum() <= 0) continue;
+            if (fromAdvance) advanceService.use(bill, part, LocalDateTime.now(), adminId);
             applyPayment(bill, part, request, adminId, false);
             remaining = remaining.subtract(part);
             touched.add(toResponse(bill, null));
@@ -653,6 +717,9 @@ public class BillingService {
                     .build());
         }
         loyaltyService.reverseBill(bill, adminId, "Bill voided", true);
+        // advance spent on this bill goes back to the customer's advance; extra money given with it stays where it was put
+        BigDecimal fromAdvance = advancePaid(duePaymentRepository.findByBillIdOrderByPaidAtAsc(billId));
+        if (fromAdvance.signum() > 0) advanceService.restore(bill, fromAdvance, adminId);
         bill.setVoided(true);
         bill.setVoidedAt(LocalDateTime.now());
         bill.setVoidReason(request.reason().trim());
@@ -707,7 +774,8 @@ public class BillingService {
         List<OfflineBill> bills = billRepository.findByCustomerPhoneOrderByBillDateDesc(phone).stream()
                 .filter(b -> !Boolean.TRUE.equals(b.getVoided()))
                 .toList();
-        if (bills.isEmpty()) {
+        List<CustomerAdvance> advances = advanceService.entries(phone);
+        if (bills.isEmpty() && advances.isEmpty()) {
             throw new NotFoundException("No bills for this customer");
         }
         Map<UUID, OfflineBill> billById = new HashMap<>();
@@ -730,11 +798,21 @@ public class BillingService {
         }
         BigDecimal writtenOff = BigDecimal.ZERO;
         for (DuePayment p : duePaymentRepository.findByBillIdIn(billById.keySet())) {
+            if (ADVANCE.equals(p.getPaymentMethod())) continue;   // already credited when the advance was given
             boolean wo = "WRITE_OFF".equals(p.getPaymentMethod());
             if (wo) writtenOff = writtenOff.add(p.getAmount());
             raws.add(new Raw(p.getPaidAt() != null ? p.getPaidAt() : p.getRecordedAt(), 2, new LedgerEntry(null, wo ? "WRITE_OFF" : "PAYMENT",
                     p.getBill().getId(), p.getBill().getBillNumber(), wo ? "Written off" : "Due payment received",
                     BigDecimal.ZERO, p.getAmount(), null, p.getPaymentMethod(), p.getNote())));
+        }
+        for (CustomerAdvance a : advances) {
+            boolean in = CustomerAdvance.RECEIVED.equals(a.getType());
+            if (!in && !CustomerAdvance.RETURNED.equals(a.getType())) continue;   // used / restored: no money moved
+            BigDecimal amt = a.getAmount().abs();
+            UUID linked = a.getBillId() != null && billById.containsKey(a.getBillId()) ? a.getBillId() : null;
+            raws.add(new Raw(a.getEntryAt(), 2, new LedgerEntry(null, in ? "ADVANCE" : "ADVANCE_RETURN", linked, a.getBillNumber(),
+                    in ? "Advance received" : "Advance returned", in ? BigDecimal.ZERO : amt, in ? amt : BigDecimal.ZERO,
+                    null, a.getPaymentMethod(), a.getNote())));
         }
         raws.sort(Comparator.comparing(Raw::at).thenComparingInt(Raw::order));
 
@@ -745,18 +823,55 @@ public class BillingService {
         for (Raw r : raws) {
             LedgerEntry e = r.proto();
             balance = balance.add(e.debit()).subtract(e.credit());
-            purchased = purchased.add(e.debit());
-            if ("PAYMENT".equals(e.type())) paid = paid.add(e.credit());
+            if ("BILL".equals(e.type())) purchased = purchased.add(e.debit());
+            if ("PAYMENT".equals(e.type()) || "ADVANCE".equals(e.type())) paid = paid.add(e.credit());
+            if ("ADVANCE_RETURN".equals(e.type())) paid = paid.subtract(e.debit());
             entries.add(new LedgerEntry(TimeUtil.format(r.at()), e.type(), e.billId(), e.reference(), e.description(),
                     e.debit(), e.credit(), balance, e.method(), e.note()));
         }
         LocalDate nextDue = bills.stream().filter(b -> b.getAmountDue().signum() > 0).map(OfflineBill::getDueDate)
                 .filter(Objects::nonNull).min(Comparator.naturalOrder()).orElse(null);
-        String name = bills.stream().map(OfflineBill::getCustomerName).filter(Objects::nonNull).findFirst().orElse(null);
+        String name = bills.stream().map(OfflineBill::getCustomerName).filter(Objects::nonNull).findFirst()
+                .orElseGet(() -> advances.stream().map(CustomerAdvance::getCustomerName).filter(Objects::nonNull).findFirst().orElse(null));
+        BigDecimal totalDue = bills.stream().map(OfflineBill::getAmountDue).reduce(BigDecimal.ZERO, BigDecimal::add);
         DueReminder rem = dueReminderRepository.findByCustomerPhone(phone).orElse(null);
         return new LedgerResponse(phone, name, money(purchased), money(paid), money(writtenOff), money(balance),
                 balance.signum() == 0, nextDue, rem != null ? TimeUtil.format(rem.getLastRemindedAt()) : null,
-                rem != null ? rem.getRemindCount() : 0, entries);
+                rem != null ? rem.getRemindCount() : 0, entries, money(totalDue), advanceService.balance(phone));
+    }
+
+    // ------------------------------------------------------------------ customer advance
+
+    @Transactional(readOnly = true)
+    public AdvanceBalanceResponse advanceBalance(String rawPhone) {
+        String phone = normalizePhone(rawPhone);
+        return new AdvanceBalanceResponse(phone, null, advanceService.balance(phone), null);
+    }
+
+    @Transactional(readOnly = true)
+    public List<AdvanceBalanceResponse> advanceCustomers() {
+        return advanceService.balances().stream()
+                .map(r -> new AdvanceBalanceResponse((String) r[0], (String) r[1], money((BigDecimal) r[2]), TimeUtil.format((LocalDateTime) r[3])))
+                .toList();
+    }
+
+    @Transactional
+    public AdvanceBalanceResponse changeAdvance(UUID adminId, String rawPhone, AdvanceRequest request) {
+        String phone = normalizePhone(rawPhone);
+        BigDecimal amount = money(request.amount());
+        String method = normalizeMethod(request.paymentMethod());
+        String name = billRepository.findNamesByPhone(phone, PageRequest.of(0, 1)).stream().findFirst().orElse(null);
+        if (Boolean.TRUE.equals(request.giveBack())) {
+            advanceService.giveBack(phone, name, amount, method, blankToNull(request.note()), adminId);
+        } else {
+            advanceService.receive(phone, name, amount, method, null, blankToNull(request.note()), LocalDateTime.now(), adminId);
+        }
+        return advanceBalance(phone);
+    }
+
+    private static BigDecimal advancePaid(List<DuePayment> payments) {
+        return payments.stream().filter(p -> ADVANCE.equals(p.getPaymentMethod()))
+                .map(DuePayment::getAmount).reduce(BigDecimal.ZERO, BigDecimal::add);
     }
 
     /** Log that a reminder was sent (e.g. via WhatsApp) so the team doesn't nag twice. */
@@ -886,7 +1001,7 @@ public class BillingService {
             amount = bill.getAmountDue();
         }
         boolean writeOff = Boolean.TRUE.equals(request.writeOff());
-        String pm = writeOff ? "WRITE_OFF" : normalizeMethod(request.paymentMethod());
+        String pm = writeOff ? "WRITE_OFF" : ADVANCE.equals(request.paymentMethod()) ? ADVANCE : normalizeMethod(request.paymentMethod());
 
         LocalDate today = TimeUtil.shopToday();
         LocalDate paidOn = request.paidOn() != null ? request.paidOn() : today;
@@ -989,7 +1104,8 @@ public class BillingService {
                 b.getSource() != null ? b.getSource() : "POS", b.getDueDate(), writtenOff, paymentList,
                 b.getLoyaltyPointsEarned(), b.getLoyaltyPointsRedeemed(), b.getLoyaltyRedeemedValue(), b.getLoyaltyBalanceAfter(),
                 b.getPaidAtBilling(), TimeUtil.format(b.getEditedAt()), b.getEditCount() == null ? 0 : b.getEditCount(),
-                b.getLoyaltyGiftPoints(), b.getLoyaltyGifts(), giftIds(b.getLoyaltyGiftIds()), TimeUtil.format(b.getLoyaltyMsgSentAt()));
+                b.getLoyaltyGiftPoints(), b.getLoyaltyGifts(), giftIds(b.getLoyaltyGiftIds()), TimeUtil.format(b.getLoyaltyMsgSentAt()),
+                b.getAdvanceUsed(), b.getAdvanceAdded(), b.getOldDuePaid());
     }
 
     private static List<UUID> giftIds(String csv) {

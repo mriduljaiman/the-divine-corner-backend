@@ -33,6 +33,7 @@ public class AnalyticsService {
     private final UserRepository userRepository;
     private final ProductRepository productRepository;
     private final DisplayService displayService;
+    private final AdvanceService advanceService;
 
     @Transactional(readOnly = true)
     public AnalyticsResponse summary() {
@@ -72,7 +73,8 @@ public class AnalyticsService {
         BigDecimal onlineSales = (BigDecimal) online[0];
         BigDecimal offlineSales = (BigDecimal) offline[0];
         BigDecimal gross = orderRepository.bookedGrossProfit(start, end).add(billRepository.grossProfit(start, end));
-        BigDecimal collected = ((BigDecimal) offline[1]).add(duePaymentRepository.collectedBetween(start, end));
+        BigDecimal collected = ((BigDecimal) offline[1]).add(duePaymentRepository.collectedBetween(start, end))
+                .add(advanceService.netCashBetween(start, end));
         BigDecimal expenses = expenseRepository.total(from, to);
         BigDecimal purchases = stockMovementRepository.purchaseValue(start, end);
 

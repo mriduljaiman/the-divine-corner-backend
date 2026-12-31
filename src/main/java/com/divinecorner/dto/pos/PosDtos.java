@@ -49,7 +49,12 @@ public final class PosDtos {
             /** Free gifts taken for points instead of money off (one id per gift). */
             @Size(max = 20) List<UUID> giftIds,
             /** Date of the sale for a back-dated entry; null = now (on edit: keep the old date). Never in the future. */
-            LocalDate billDate) {
+            LocalDate billDate,
+            /** Part of the bill paid from the customer's advance (new bills only; not included in amountPaid). */
+            @DecimalMin(value = "0.00") BigDecimal useAdvance,
+            /** Money given on top of a fully paid bill (new bills only) and where it goes: ADVANCE or OLD_DUE. */
+            @DecimalMin(value = "0.00") BigDecimal extraAmount,
+            String extraTo) {
     }
 
     /** Lower the price of an existing bill after a bargain; reduces what is owed, never a payment. */
@@ -128,7 +133,10 @@ public final class PosDtos {
             Long loyaltyGiftPoints,
             String loyaltyGifts,
             List<UUID> loyaltyGiftIds,
-            String loyaltyMsgSentAt) {
+            String loyaltyMsgSentAt,
+            BigDecimal advanceUsed,
+            BigDecimal advanceAdded,
+            BigDecimal oldDuePaid) {
     }
 
     /** One item on the customer's own bill link (no cost price). */
@@ -162,7 +170,10 @@ public final class PosDtos {
             BigDecimal loyaltyRedeemedValue,
             Long loyaltyBalanceAfter,
             Long loyaltyGiftPoints,
-            String loyaltyGifts) {
+            String loyaltyGifts,
+            BigDecimal advanceUsed,
+            BigDecimal advanceAdded,
+            BigDecimal oldDuePaid) {
     }
 
     public record RecordPaymentRequest(
@@ -195,7 +206,7 @@ public final class PosDtos {
 
     public record LedgerEntry(
             String date,
-            /** BILL, PAYMENT, WRITE_OFF */
+            /** BILL, PAYMENT, WRITE_OFF, ADVANCE (left with the shop), ADVANCE_RETURN */
             String type,
             UUID billId,
             String reference,
@@ -213,12 +224,28 @@ public final class PosDtos {
             BigDecimal totalPurchased,
             BigDecimal totalPaid,
             BigDecimal totalWrittenOff,
+            /** What the customer owes minus their advance; negative = the shop holds their money. */
             BigDecimal balance,
             boolean settled,
             LocalDate nextDueDate,
             String lastRemindedAt,
             int remindCount,
-            List<LedgerEntry> entries) {
+            List<LedgerEntry> entries,
+            /** Unpaid on bills, before counting the advance. */
+            BigDecimal totalDue,
+            BigDecimal advance) {
+    }
+
+    /** Take an advance from a customer, or hand it back. */
+    public record AdvanceRequest(
+            @NotNull @DecimalMin(value = "0.01") BigDecimal amount,
+            String paymentMethod,
+            @Size(max = 500) String note,
+            /** true = money given back to the customer. */
+            Boolean giveBack) {
+    }
+
+    public record AdvanceBalanceResponse(String customerPhone, String customerName, BigDecimal advance, String lastEntryAt) {
     }
 
     // ------------------------------------------------------------------ expenses

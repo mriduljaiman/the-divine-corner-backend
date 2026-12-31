@@ -63,6 +63,14 @@ public class OfflineBill {
     /** Paid at the counter when the bill was made (amountPaid also grows with later due payments). */
     private BigDecimal paidAtBilling;
 
+    /** Customer's advance spent on this bill at billing (inside amountPaid, not in paidAtBilling). */
+    private BigDecimal advanceUsed;
+
+    /** Extra money given with this bill: kept as advance / put against older dues. Not part of amountPaid. */
+    private BigDecimal advanceAdded;
+
+    private BigDecimal oldDuePaid;
+
     /** Voided bills are kept for audit but excluded from every report. */
     @Builder.Default
     private Boolean voided = false;
