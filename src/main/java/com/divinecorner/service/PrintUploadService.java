@@ -10,6 +10,7 @@ import com.divinecorner.exception.BadRequestException;
 import com.divinecorner.exception.NotFoundException;
 import com.divinecorner.repository.PrintUploadFileRepository;
 import com.divinecorner.repository.PrintUploadRepository;
+import com.divinecorner.security.UploadOwner;
 import com.divinecorner.tenant.TenantContext;
 import com.divinecorner.utils.TimeUtil;
 import lombok.RequiredArgsConstructor;
@@ -69,6 +70,9 @@ public class PrintUploadService {
     /** Uploads stop before the disk is full: the database and other apps share it. */
     @Value("${customer-files.keep-free-mb:5120}")
     private long keepFreeMb;
+    /** Visitors without an account stop earlier, so junk uploads can't use the space of real customers. */
+    @Value("${customer-files.keep-free-guest-mb:15360}")
+    private long keepFreeGuestMb;
 
     // ---- file transfer (customer)
 
@@ -91,7 +95,7 @@ public class PrintUploadService {
             throw new BadRequestException("You have a lot of files waiting already. Please contact the shop before sending more.");
         }
         // the joined file and its chunks exist side by side for a moment
-        if (store.freeBytes() - 2 * r.size() < keepFreeMb * MB) {
+        if (store.freeBytes() - 2 * r.size() < (UploadOwner.isGuest(userId) ? keepFreeGuestMb : keepFreeMb) * MB) {
             log.error("Customer upload refused: only {} MB free on disk", store.freeBytes() / MB);
             throw new BadRequestException("Uploads are full right now. Please send your file on WhatsApp.");
         }

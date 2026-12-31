@@ -14,7 +14,7 @@ import java.util.UUID;
 
 /**
  * One "print this for me" request sent from the website's Upload page; its files are {@link PrintUploadFile}.
- * The user id is a plain column (no foreign key) so deleting a customer never fails because of old uploads.
+ * The user id is the account, or the visitor id from UploadOwner. It is a plain column (no foreign key) so deleting a customer never fails because of old uploads.
  * Enums are stored as VARCHAR: a native MySQL ENUM column would reject product types added later.
  */
 @Entity

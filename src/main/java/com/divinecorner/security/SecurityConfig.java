@@ -50,6 +50,8 @@ public class SecurityConfig {
                         .requestMatchers("/auth/**", "/products/**", "/categories/**").permitAll()
                         .requestMatchers(HttpMethod.GET, "/reviews/product/**", "/questions/product/**").permitAll()
                         .requestMatchers(HttpMethod.GET, "/public/bills/*").permitAll()
+                        // customers send files without an account; UploadOwner decides whose files a request may touch
+                        .requestMatchers("/print-uploads", "/print-uploads/**").permitAll()
                         // the signed token in the path is the permission
                         .requestMatchers(HttpMethod.GET, "/public/files/*").permitAll()
                         // originals live inside the public uploads folder on disk; never serve them from there
@@ -76,7 +78,7 @@ public class SecurityConfig {
         configuration.setAllowedMethods(Arrays.asList("GET", "POST", "PUT", "DELETE", "OPTIONS"));
         configuration.setAllowedHeaders(Arrays.asList(
                 "Content-Type", "Authorization", "X-Refresh-Token",
-                "Accept", "Origin", "X-Requested-With"));
+                "Accept", "Origin", "X-Requested-With", UploadOwner.GUEST_HEADER));
         configuration.setAllowCredentials(true);
         // Let browsers reuse the preflight answer (Chrome caps this at 2h). Without it every
         // authenticated call from the storefront paid an extra round-trip to the server.
